@@ -1,0 +1,221 @@
+/* The checks on their own, with no page and no editor. Run: node --test tests/checks.test.cjs */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { RoadCheckCore: C, ROAD_CHECK_TEXT: TEXT } = require('../road-check.user.js');
+const { at } = require('./mock-editor.cjs');
+
+/** Builds roads from short lines such as {id, from, to, line: [[x, y], ...]}, in metres. Junctions follow from the roads. */
+function map(roads, extra = {}) {
+  const joins = new Map();
+  const segments = roads.map(({ id, from, to, line, ...rest }) => {
+    for (const n of new Set([from, to])) if (n != null) joins.set(n, [...(joins.get(n) || []), id]);
+    return { id, fromNodeId: from, toNodeId: to, geometry: { type: 'LineString', coordinates: line.map(([x, y]) => at(x, y)) }, primaryStreetId: 1, alternateStreetIds: [], isAtoB: false, isBtoA: false, isTwoWay: true, isDrivable: true, elevationLevel: 0, fwdSpeedLimit: 40, revSpeedLimit: 40, flagAttributes: {}, junctionId: null, roadType: 1, ...rest };
+  });
+  const streets = [{ id: 1, name: 'Street 1' }];
+  return { segments, nodes: [...joins].map(([id, connectedSegmentIds]) => ({ id, connectedSegmentIds })), turns: [], streets, ...extra };
+}
+const types = (data, options) => C.check(data, options).map((f) => f.type);
+const only = (data, type) => C.check(data).filter((f) => f.type === type);
+/** Two roads that meet, so that a third one can be tried against a healthy pair. */
+const cross = [
+  { id: 1, from: 11, to: 12, line: [[-100, 0], [0, 0]], roadType: 2 },
+  { id: 2, from: 12, to: 13, line: [[0, 0], [100, 0]] },
+  { id: 3, from: 12, to: 14, line: [[0, 0], [0, 100]] },
+];
+
+test('healthy roads give no findings, and an empty map is fine', () => {
+  assert.deepEqual(types(map(cross)), []);
+  assert.deepEqual(C.check({}), []);
+  assert.deepEqual(C.check({ segments: [null, { id: 1 }] }), []);
+});
+
+test('gap: an end close to a road it does not join, listed once', () => {
+  const near = (y, more = {}) => map([...cross, { id: 4, from: 21, to: 22, line: [[50, y], [50, 90]], ...more }]);
+  const [gap] = only(near(8), 'gap');
+  assert.deepEqual(gap.ids, [4, 2]);
+  assert.ok(Math.abs(gap.metres - 8) < 0.1);
+  assert.ok(gap.high);
+  assert.equal(only(near(16), 'gap').length, 0);
+  assert.equal(only(near(8, { elevationLevel: 1 }), 'gap').length, 0, 'a bridge above is not a gap');
+  const facing = map([{ id: 1, from: 1, to: 2, line: [[0, 0], [100, 0]] }, { id: 2, from: 3, to: 4, line: [[104, 0], [200, 0]] }]);
+  assert.equal(only(facing, 'gap').length, 1);
+  const beside = map([{ id: 1, from: 1, to: 2, line: [[0, 0], [100, 0]] }, { id: 2, from: 3, to: 4, line: [[-50, 9], [150, 9]] }]);
+  assert.equal(only(beside, 'gap').length, 0, 'a road alongside is not a gap');
+});
+
+test('gap: a waiting suggestion that closes it is not listed again', () => {
+  const data = map([...cross, { id: 4, from: 21, to: 22, line: [[50, 8], [50, 90]] }], { pending: [[at(50, 8), at(50, 0)]] });
+  assert.equal(only(data, 'gap').length, 0);
+  const boxed = map([...cross, { id: 4, from: 21, to: 22, line: [[50, 8], [50, 90]] }], { waitingBoxes: [[...at(40, -5), ...at(60, 20)]] });
+  assert.equal(only(boxed, 'gap')[0].waiting, true);
+});
+
+test('isolated: a road that joins nothing at all', () => {
+  assert.deepEqual(types(map([{ id: 1, from: 1, to: 2, line: [[0, 0], [90, 0]] }])), ['isolated']);
+});
+
+test('street: no address, while a chosen "None" passes', () => {
+  assert.deepEqual(types(map([...cross.slice(0, 2), { ...cross[2], primaryStreetId: null }])), ['street']);
+  assert.deepEqual(types(map([...cross.slice(0, 2), { ...cross[2], primaryStreetId: 9 }], { streets: [{ id: 1, name: 'Street 1' }, { id: 9, name: '', isEmpty: true }] })), []);
+});
+
+test('turns: every turn at a junction is off', () => {
+  const turn = (from, to, isAllowed) => ({ fromSegmentId: from, toSegmentId: to, fromSegmentFwd: from !== 3, toSegmentFwd: true, isAllowed });
+  const on = map(cross, { turns: [turn(1, 2, true), turn(1, 3, true)] });
+  assert.equal(only(on, 'turns').length, 0);
+  const off = map(cross, { turns: [turn(1, 2, true), turn(1, 3, false)] });
+  const [f] = only(off, 'turns');
+  assert.deepEqual([f.ids, f.nodeId], [[3], 12]);
+});
+
+test('trap: a one-way road with no way on', () => {
+  const data = map([...cross, { id: 4, from: 13, to: 31, line: [[100, 0], [200, 0]], isAtoB: true, isTwoWay: false }]);
+  assert.equal(only(data, 'trap').length, 1);
+  const fine = map([...cross, { id: 4, from: 13, to: 14, line: [[100, 0], [100, 100], [0, 100]], isAtoB: true, isTwoWay: false }]);
+  assert.equal(only(fine, 'trap').length, 0);
+});
+
+test('direction: nobody set which way cars go', () => {
+  assert.equal(only(map([...cross.slice(0, 2), { ...cross[2], isTwoWay: false }]), 'direction').length, 1);
+});
+
+test('cross: two roads cross with no junction, unless one is above the other', () => {
+  const over = (level) => map([...cross, { id: 4, from: 41, to: 42, line: [[50, -60], [50, 60]], elevationLevel: level }]);
+  assert.equal(only(over(0), 'cross').length, 1);
+  assert.equal(only(over(1), 'cross').length, 0);
+});
+
+test('overlap, bend, short, height', () => {
+  assert.equal(only(map([...cross, { id: 4, from: 12, to: 41, line: [[0, 0], [60, 0.3], [90, 60]] }]), 'overlap').length, 1);
+  assert.equal(only(map([...cross.slice(0, 2), { ...cross[2], line: [[0, 0], [0, 60], [1, 20], [40, 90]] }]), 'bend').length, 1);
+  assert.equal(only(map([...cross.slice(0, 2), { ...cross[2], line: [[0, 0], [0, 4]] }]), 'short').length, 1);
+  assert.equal(only(map([...cross.slice(0, 2), { ...cross[2], elevationLevel: 6 }]), 'height')[0].value, 6);
+});
+
+test('loop: one road, or two roads, between the same junctions', () => {
+  assert.equal(only(map([...cross, { id: 4, from: 13, to: 13, line: [[100, 0], [150, 0], [150, 50], [100, 0]] }]), 'loop').length, 1);
+  assert.equal(only(map([...cross, { id: 4, from: 12, to: 13, line: [[0, 0], [50, 40], [100, 0]] }]), 'loop').length, 1);
+});
+
+test('node: a junction no other road needs, but not where settings change', () => {
+  const pair = (more = {}) => map([{ id: 1, from: 1, to: 2, line: [[0, 0], [100, 0]] }, { id: 2, from: 2, to: 3, line: [[100, 0], [200, 0]], ...more }]);
+  assert.equal(only(pair(), 'node').length, 1);
+  for (const more of [{ fwdSpeedLimit: 60 }, { primaryStreetId: 5 }, { roadType: 2 }, { hasHouseNumbers: true }, { flagAttributes: { unpaved: true } }, { lockRank: 2 }]) assert.equal(only(pair(more), 'node').length, 0, JSON.stringify(more));
+});
+
+test('speeds: odd numbers, one side only, and faster than Cambodia allows', () => {
+  const with3 = (more) => map([...cross.slice(0, 2), { ...cross[2], ...more }]);
+  assert.deepEqual(types(with3({ fwdSpeedLimit: 48, revSpeedLimit: 48 })), ['speed']);
+  assert.deepEqual(types(with3({ revSpeedLimit: null })), ['halfSpeed']);
+  assert.deepEqual(types(with3({ revSpeedLimit: null, isAtoB: true, isTwoWay: false })).filter((x) => x === 'halfSpeed'), [], 'one way needs one speed');
+  assert.deepEqual(types(with3({ fwdSpeedLimit: 90, revSpeedLimit: 90 })), []);
+  assert.deepEqual(types(with3({ fwdSpeedLimit: 100, revSpeedLimit: 100 })), ['fast']);
+  assert.deepEqual(types(with3({ fwdSpeedLimit: 120, revSpeedLimit: 120, roadType: 3 })), [], 'an expressway may have 120');
+  assert.deepEqual(types(with3({ fwdSpeedLimit: 130, revSpeedLimit: 130, roadType: 3 })), ['fast']);
+});
+
+test('names: each mistake has its own finding, once for a street', () => {
+  const named = (name, id = 1) => map(cross.map((r) => ({ ...r, primaryStreetId: id })), { streets: [{ id, name }] });
+  for (const [name, type] of [['Street 63 ផ្លូវ ៦៣', 'nameMixed'], ['ផ្លូវលេខ ៦៣', 'nameKhmer'], ['Norodom Blvd', 'nameShort'], ['Street  63', 'name'], ['Street 63 ', 'name']]) {
+    const found = C.check(named(name));
+    assert.deepEqual(found.map((f) => f.type), [type], name);
+    assert.equal(found[0].parts, 3);
+    assert.equal(found[0].key, `${type}:street:1`);
+  }
+  for (const name of ['Street 63', 'National Road 6A', 'St Paul Road', 'Preah Sihanouk Boulevard', '2004']) assert.deepEqual(types(named(name)), [], name);
+});
+
+test('own roads come first, are kept when off screen, and say so', () => {
+  const data = map([...cross.slice(0, 2), { ...cross[2], primaryStreetId: null }, { id: 9, from: 91, to: 92, line: [[900, 0], [990, 0]] }]);
+  const viewBox = [...at(-200, -200), ...at(200, 200)];
+  assert.deepEqual(C.check({ ...data, viewBox }).map((f) => f.ids[0]), [3]);
+  const mine = C.check({ ...data, viewBox, ownIds: [9] });
+  assert.deepEqual(mine.map((f) => [f.type, f.own, f.inside]), [['isolated', true, false], ['street', false, true]]);
+  assert.deepEqual(C.check({ ...data, targetIds: [1] }), []);
+});
+
+test('the order is the same as the list of kinds, and each kind has its texts', () => {
+  assert.deepEqual(Object.keys(TEXT.en.findings).sort(), [...C.ORDER].sort());
+  assert.deepEqual(Object.keys(TEXT.km.findings).sort(), [...C.ORDER].sort());
+});
+
+test('numbered roads are written in both languages', () => {
+  for (const [en, km] of [['Street 271', 'ផ្លូវលេខ ២៧១'], ['St 271', 'ផ្លូវលេខ ២៧១'], ['St.271', 'ផ្លូវលេខ ២៧១'], ['National Road 4', 'ផ្លូវជាតិលេខ ៤'], ['NR4', 'ផ្លូវជាតិលេខ ៤'], ['National Highway 6A', 'ផ្លូវជាតិលេខ ៦A'], ['Preah Norodom Boulevard', ''], ['Street of Joy', '']]) assert.equal(C.khmerFor(en), km, en);
+  for (const [km, en] of [['ផ្លូវលេខ ២៧១', 'Street 271'], ['ផ្លូវ ២៧១', 'Street 271'], ['ផ្លូវជាតិលេខ៤', 'National Road 4'], ['មហាវិថីព្រះនរោត្តម', '']]) assert.equal(C.englishFor(km), en, km);
+});
+
+test('short forms are written in full, and saints are left alone', () => {
+  for (const [a, b] of [['Preah Norodom Blvd', 'Preah Norodom Boulevard'], ['Russian Blvd.', 'Russian Boulevard'], ['Veng Sreng Rd', 'Veng Sreng Road'], ['N.R. 4', 'National Road 4'], ['RN 3', 'National Road 3'], ['East St', 'East Street'], ['St Paul', 'St Paul'], ['Street 5', 'Street 5'], ['Hun Sen Ave', 'Hun Sen Avenue']]) assert.equal(C.writeInFull(a), b);
+});
+
+test('mixed names are taken apart', () => {
+  assert.deepEqual(C.splitName('Street 63 ផ្លូវ ៦៣'), { en: 'Street 63', km: 'ផ្លូវ ៦៣' });
+  assert.deepEqual(C.splitName('ផ្លូវលេខ ៦៣ (Street 63)'), { en: 'Street 63', km: 'ផ្លូវលេខ ៦៣' });
+  assert.deepEqual(C.splitName('Street 63'), { en: 'Street 63', km: '' });
+  assert.equal(C.tidyName('  Street\u200b\u00a0 63 '), 'Street 63');
+  assert.equal(C.tidyName(null), '');
+});
+
+test('colors pick the right roads', () => {
+  const data = map([...cross, { id: 4, from: 14, to: 15, line: [[0, 100], [0, 200]], primaryStreetId: null, fwdSpeedLimit: null, lockRank: 3, flagAttributes: { unpaved: true } }], { streets: [{ id: 1, name: 'Street 1' }, { id: 2, name: 'ផ្លូវលេខ ១' }] });
+  data.segments[0].alternateStreetIds = [2];
+  const ids = (mode, extra) => C.pick(mode, { ...data, ...extra }).map((s) => s.id);
+  assert.deepEqual(ids('noName'), [4]);
+  assert.deepEqual(ids('noKhmer'), [2, 3]);
+  assert.deepEqual(ids('noSpeed'), [4]);
+  assert.deepEqual(ids('unpaved'), [4]);
+  assert.deepEqual(ids('deadEnd'), [1, 2, 4]);
+  assert.deepEqual(ids('locked', { rank: 2 }), [4]);
+  assert.deepEqual(ids('locked', { rank: 3 }), []);
+  assert.deepEqual(ids('locked'), [], 'signed out: nothing to compare with');
+  assert.deepEqual(ids('off'), []);
+});
+
+test('saved work: today, this week, and days in a row across a month end', () => {
+  const now = new Date(2026, 2, 2, 9);
+  assert.deepEqual(C.workOf({ '2026-03-02': 2, '2026-03-01': 1, '2026-02-28': 4, '2026-02-20': 9 }, now), { today: 2, week: 7, streak: 3 });
+  assert.deepEqual(C.workOf({ '2026-03-01': 1 }, now), { today: 0, week: 1, streak: 1 }, 'today is not over yet');
+  assert.deepEqual(C.workOf({}, now), { today: 0, week: 0, streak: 0 });
+});
+
+test('suggestions sent today are counted for this user only', () => {
+  const day = new Date(2026, 11, 25).getTime();
+  const row = (createdBy, ...times) => ({ modificationData: { createdBy }, suggestions: times.map((createdOn, i) => ({ id: `${createdBy}${i}`, createdOn })) });
+  assert.deepEqual(C.sentToday([row('me', day + 5, day - 5), row('you', day + 5)], 'me', day), ['me0']);
+  assert.deepEqual(C.sentToday([row('me', day + 5)], '', day), []);
+});
+
+test('dividing a road gives two lines with the right gap, on the right sides', () => {
+  const line = [at(0, 0), at(200, 0)];
+  const proj = C.projector(...at(0, 0));
+  const { forward, back } = C.carriageways(line, 12, { join: false });
+  assert.ok(Math.abs(proj.to(forward[0])[1] + 6) < 0.2, 'driving on the right, the way out lies to the right');
+  assert.ok(Math.abs(proj.to(back[0])[1] - 6) < 0.2);
+  assert.equal(C.carriageways([at(0, 0), at(20, 0)], 12), null, 'too short');
+  assert.ok(Math.abs(C.metresOf(line) - 200) < 1);
+});
+
+test('a cut falls on the nearest road', () => {
+  const { segments } = map(cross);
+  const cut = C.cutAt(segments, at(40, 3));
+  assert.equal(cut.id, 2);
+  assert.ok(Math.abs(cut.toEnd - 40) < 0.5);
+  assert.equal(C.cutAt(segments, at(400, 400)), null);
+});
+
+test('a very full screen, almost 4,000 roads, is checked quickly', () => {
+  const roads = [];
+  const N = 44;
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+    const n = (a, b) => a * 100 + b + 1;
+    if (i < N - 1) roads.push({ id: roads.length + 1, from: n(i, j), to: n(i + 1, j), line: [[i * 50, j * 50], [i * 50 + 25, j * 50 + 2], [i * 50 + 50, j * 50]] });
+    if (j < N - 1) roads.push({ id: roads.length + 1, from: n(i, j), to: n(i, j + 1), line: [[i * 50, j * 50], [i * 50 + 2, j * 50 + 25], [i * 50, j * 50 + 50]] });
+  }
+  const data = map(roads);
+  const start = performance.now();
+  const found = C.check({ ...data, ownIds: [1, 2, 3] });
+  const ms = performance.now() - start;
+  console.log(`${roads.length} roads in ${Math.round(ms)} ms`);
+  assert.deepEqual(found.map((f) => f.type), ['node', 'node', 'node', 'node'], 'only the four corners');
+  assert.ok(ms < 1500, `took ${Math.round(ms)} ms`);
+});

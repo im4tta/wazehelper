@@ -2,9 +2,9 @@
 // @name         Road Check for Waze Map Editor (ពិនិត្យផ្លូវ)
 // @name:km      ពិនិត្យផ្លូវ សម្រាប់ Waze Map Editor
 // @namespace    https://github.com/im4tta
-// @version      2.0.2
-// @description  Checks your roads before you save or send them: roads not joined, street not set, blocked turns and more. One-press fixes for one road at a time, map colors and a review list. Khmer and English. It never saves or sends for you. Unofficial.
-// @description:km  ពិនិត្យផ្លូវរបស់អ្នក មុនពេលរក្សាទុក ឬផ្ញើ៖ ផ្លូវមិនទាន់ភ្ជាប់ មិនទាន់កំណត់ Street ការបត់ត្រូវបានបិទ និងបញ្ហាផ្សេងទៀត។ មានប៊ូតុងកែម្ដងមួយផ្លូវ ពណ៌លើផែនទី និងបញ្ជីសំណើ។ មានភាសាខ្មែរ និងអង់គ្លេស។ មិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។ មិនមែនជាកម្មវិធីផ្លូវការរបស់ Waze ទេ។
+// @version      4.0.0
+// @description  Helps Khmer map editors find road mistakes, fix one road at a time, write road names in English and Khmer, and learn step by step. Khmer and English. It never saves or sends for you. Unofficial.
+// @description:km  ជួយអ្នកកែផែនទីខ្មែររកកំហុសលើផ្លូវ កែម្ដងមួយផ្លូវ ដាក់ឈ្មោះផ្លូវជាអង់គ្លេស និងខ្មែរ ហើយរៀនម្ដងមួយជំហាន។ មានភាសាខ្មែរ និងអង់គ្លេស។ មិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។ មិនមែនជាកម្មវិធីផ្លូវការរបស់ Waze ទេ។
 // @author       Meta (Neural Collective)
 // @license      MIT
 // @homepageURL  https://github.com/im4tta/wazehelper
@@ -23,20 +23,29 @@
  * What this script does
  *   - reads the roads that your own editor has already loaded
  *   - lists likely mistakes, with a ring on the map for each one
- *   - colors roads with no name, no speed limit, a dead end or an unpaved surface
+ *   - colors the roads with a problem, or with no name, no Khmer name, no speed limit and so on
+ *   - teaches: first steps, short lessons, editor words and Cambodian rules, in Khmer and English
+ *   - gives you one last look before you save, and writes a note for the reviewer that you can copy
  *   - lists the suggestions that wait for review in the area you have open
  *
  * What it changes, and only when you press a button
- *   - one road at a time: Street to None, road type, speed limit, unpaved
+ *   - one road at a time: its names, Street to None, road type, speed limit, unpaved
  *   - one junction at a time: allow all turns
+ *   - cuts one road at the place you click, or a loop into 3 parts
+ *   - splits one two-way road into two one-way roads side by side
  *   - your own editor setting for units (miles or metric)
  *   Each change waits in the editor as an unsaved edit, and Undo takes it back.
  *
  * What it never does
- *   - it never saves or sends, and never draws or deletes a road
- *   - it never changes several roads with one press
- *   - it makes no network request
- *   - it keeps its notes (settings, presets, what you marked, today's count) only in this browser
+ *   - it never saves or sends, and never deletes a road
+ *   - it never works through several roads with one press
+ *   - it makes no network request. A link to a forum opens only when you press it,
+ *     and moving the map or opening Street View is done by the editor itself
+ *   - it keeps its notes (settings, quick buttons, what you marked, your steps and counts) only in this browser
+ *
+ * Thanks to the authors of Waze Parallel Segments (J0N4S13, kid4rm90s), WME Segment Scissors
+ * (Christopher Wilkinson) and WME Validator (berestovskyy) for the ideas behind the split,
+ * the cut and the map check. This script is written from scratch and holds none of their code.
  */
 
 /* ------------------------------------------------------------------ */
@@ -47,7 +56,9 @@ const RoadCheckCore = (() => {
 
   const METRES_PER_DEGREE = 111320;
   const DEFAULTS = { gapMetres: 15, minLength: 5 };
-  const HIGH = new Set(['gap', 'isolated', 'street', 'turns', 'cross']);
+  /** Every check, the most serious first. */
+  const ORDER = ['gap', 'isolated', 'trap', 'turns', 'direction', 'cross', 'overlap', 'street', 'loop', 'bend', 'short', 'speed', 'fast', 'halfSpeed', 'height', 'nameMixed', 'nameKhmer', 'nameShort', 'name', 'node'];
+  const HIGH = new Set(['gap', 'isolated', 'trap', 'street', 'turns', 'direction', 'cross', 'overlap']);
 
   /** Turns lon/lat into metres around one point. Accurate enough for a screen of map. */
   function projector(lon0, lat0) {
@@ -75,6 +86,115 @@ const RoadCheckCore = (() => {
       if (d < best.d) best = { d, point: q };
     }
     return best;
+  }
+
+  const lengthOf = (line) => line.reduce((sum, p, i) => (i ? sum + distance(p, line[i - 1]) : 0), 0);
+
+  /** The part of a line between two distances from its start, in metres. */
+  function slice(line, from, to) {
+    const out = [];
+    let run = 0;
+    for (let i = 1; i < line.length; i++) {
+      const a = line[i - 1];
+      const b = line[i];
+      const len = distance(a, b);
+      if (!len) continue;
+      const at = (m) => [a[0] + ((b[0] - a[0]) * (m - run)) / len, a[1] + ((b[1] - a[1]) * (m - run)) / len];
+      if (!out.length && from <= run + len) out.push(at(Math.max(from, run)));
+      if (out.length) {
+        if (to <= run + len) {
+          out.push(at(to));
+          break;
+        }
+        out.push(b);
+      }
+      run += len;
+    }
+    return out.filter((p, i) => !i || distance(p, out[i - 1]) > 0.05);
+  }
+  const pointAt = (line, metres) => slice(line, 0, Math.max(0.01, metres)).pop();
+
+  /** Moves a line sideways. A positive distance goes to the right of its direction. */
+  function offset(line, metres) {
+    const right = (a, b) => {
+      const len = distance(a, b) || 1;
+      return [(b[1] - a[1]) / len, -(b[0] - a[0]) / len];
+    };
+    return line.map((p, i) => {
+      const n1 = i ? right(line[i - 1], p) : right(p, line[1]);
+      const n2 = i < line.length - 1 ? right(p, line[i + 1]) : n1;
+      const sum = [n1[0] + n2[0], n1[1] + n2[1]];
+      const size = Math.hypot(...sum);
+      if (size < 0.2) return [p[0] + n1[0] * metres, p[1] + n1[1] * metres]; // a hairpin
+      const unit = [sum[0] / size, sum[1] / size];
+      const stretch = Math.min(2, 1 / Math.max(0.1, unit[0] * n1[0] + unit[1] * n1[1])); // keeps the gap even in a bend
+      return [p[0] + unit[0] * metres * stretch, p[1] + unit[1] * metres * stretch];
+    });
+  }
+
+  const onMap = (line, work) => {
+    const proj = projector(line[0][0], line[0][1]);
+    return work(line.map(proj.to), proj);
+  };
+
+  /**
+   * Two lines side by side in place of one road. Both run from A to B, as the road does.
+   * @param {boolean} rightHand cars keep to the right
+   * @param {boolean} join both lines start and end at the road's own ends
+   * @returns {{forward, back}|null} null when the road is too short for this gap
+   */
+  function carriageways(line, metres, { rightHand = true, join = true } = {}) {
+    return onMap(line, (flat, proj) => {
+      const total = lengthOf(flat);
+      if (total < Math.max(30, metres * 3)) return null;
+      const taper = Math.min(Math.max(metres, 8), total / 4);
+      const middle = join ? slice(flat, taper, total - taper) : flat;
+      const side = (rightHand ? metres : -metres) / 2;
+      const build = (d) => {
+        const moved = offset(middle, d).map(proj.from);
+        return join ? [line[0], ...moved, line[line.length - 1]] : moved;
+      };
+      return { forward: build(side), back: build(-side) };
+    });
+  }
+
+  /** The point at a share of the road's length, such as 0.5 for the middle. */
+  const pointAlong = (line, share) => onMap(line, (flat, proj) => proj.from(pointAt(flat, lengthOf(flat) * share)));
+  const metresOf = (line) => onMap(line, (flat) => lengthOf(flat));
+
+  /**
+   * The road nearest to a place on the map, and where a cut there would fall.
+   * @returns {{id, point, toEnd, across}|null} toEnd: metres to the nearer end. across: a short line to show the cut
+   */
+  function cutAt(segments, lonLat, reach = 15) {
+    const proj = projector(lonLat[0], lonLat[1]);
+    let best = null;
+    for (const s of segments) {
+      if (!s.geometry || s.geometry.coordinates.length < 2) continue;
+      const line = s.geometry.coordinates.map(proj.to);
+      const box = bboxOf(line);
+      if (box[0] > reach || box[1] > reach || box[2] < -reach || box[3] < -reach) continue;
+      const hit = nearestOnLine([0, 0], line);
+      if (hit.d <= reach && (!best || hit.d < best.d)) best = { ...hit, s, line };
+    }
+    if (!best) return null;
+    const { line, point } = best;
+    let run = 0;
+    let before = 0;
+    let part = [line[0], line[1]];
+    let close = Infinity;
+    for (let i = 1; i < line.length; i++) {
+      const hit = nearestOnLine(point, [line[i - 1], line[i]]);
+      if (hit.d < close - 1e-6) {
+        close = hit.d;
+        before = run + distance(line[i - 1], point);
+        part = [line[i - 1], line[i]];
+      }
+      run += distance(line[i - 1], line[i]);
+    }
+    const len = distance(...part) || 1;
+    const n = [(-(part[1][1] - part[0][1]) / len) * 8, ((part[1][0] - part[0][0]) / len) * 8];
+    return { id: best.s.id, point: proj.from(point), toEnd: Math.min(before, run - before), across: [proj.from([point[0] - n[0], point[1] - n[1]]), proj.from([point[0] + n[0], point[1] + n[1]])] };
   }
 
   function segmentIntersection(a, b, c, d) {
@@ -122,6 +242,72 @@ const RoadCheckCore = (() => {
     };
   }
 
+  /* ---- names: English and Khmer ---- */
+  const KHMER = /[\u1780-\u17ff]/;
+  const LATIN = /[A-Za-z]/;
+  /** Characters nobody can see. Khmer text copied from the web often carries them. */
+  const UNSEEN = /[\u200b\u200e\u200f\u2060\ufeff\u00ad]/g;
+  const SPACES = /[\s\u00a0]+/g;
+  const tidyName = (text) => String(text ?? '').normalize('NFC').replace(UNSEEN, '').replace(SPACES, ' ').trim();
+  const isTidy = (text) => !/^\s|\s$|\s{2,}|[\u00a0\u200b\u200e\u200f\u2060\ufeff\u00ad]/.test(text);
+  /** 'km', 'en', 'both', or '' for a name with no letters. Khmer digits count as Khmer. */
+  const scriptOf = (text) => (KHMER.test(text) ? (LATIN.test(text) ? 'both' : 'km') : LATIN.test(text) ? 'en' : '');
+
+  const KHMER_DIGITS = '០១២៣៤៥៦៧៨៩';
+  const toKhmerDigits = (text) => text.replace(/[0-9]/g, (d) => KHMER_DIGITS[d]);
+  const toLatinDigits = (text) => text.replace(/[០-៩]/g, (d) => String(KHMER_DIGITS.indexOf(d)));
+
+  /** Short forms that the local guide asks to write in full. */
+  const SHORT_FORMS = [
+    [/\b(?:NR|RN|N\.R\.?|R\.N\.?)\s*\.?\s*(?=\d)/gi, 'National Road '],
+    [/\bStr?\b\.?\s*(?=\d)|\bSt(?=\d)/gi, 'Street '],
+    [/\bStr?\b\.?(?=$|\s*[,(])/gi, 'Street'], // not before a word: that can be a saint
+    [/\bRd\b\.?/gi, 'Road'],
+    [/\b(?:Blvd|Bvd|Blv)\b\.?/gi, 'Boulevard'],
+    [/\bAve\b\.?/gi, 'Avenue'],
+    [/\bHwy\b\.?/gi, 'Highway'],
+  ];
+  const writeInFull = (text) => tidyName(SHORT_FORMS.reduce((out, [form, full]) => out.replace(form, full), tidyName(text)));
+
+  const NUMBERED = [
+    ['National Road', 'ផ្លូវជាតិលេខ', /^(?:National Road|National Highway)\s*(?:No\.?\s*)?(\d{1,4}[A-Za-z]{0,2})$/i, /^ផ្លូវជាតិ\s*(?:លេខ)?\s*(\d{1,4})$/],
+    ['Street', 'ផ្លូវលេខ', /^Street\s*(?:No\.?\s*)?(\d{1,5}[A-Za-z]{0,2})$/i, /^ផ្លូវ\s*(?:លេខ)?\s*(\d{1,5})$/],
+  ];
+  /** The Khmer name of a numbered road, such as Street 271. Other names give ''. */
+  function khmerFor(name) {
+    const text = writeInFull(name);
+    for (const [, khmer, pattern] of NUMBERED) {
+      const hit = text.match(pattern);
+      if (hit) return `${khmer} ${toKhmerDigits(hit[1].toUpperCase())}`;
+    }
+    return '';
+  }
+  /** The English name of a road that has only a number in Khmer. Other names give ''. */
+  function englishFor(name) {
+    const text = toLatinDigits(tidyName(name));
+    for (const [english, , , pattern] of NUMBERED) {
+      const hit = text.match(pattern);
+      if (hit) return `${english} ${hit[1]}`;
+    }
+    return '';
+  }
+  /** Takes a name in two scripts apart: {en, km}. */
+  function splitName(name) {
+    const text = tidyName(name);
+    const kind = scriptOf(text);
+    if (kind !== 'both') return { en: kind === 'km' ? '' : text, km: kind === 'km' ? text : '' };
+    const k = text.search(KHMER);
+    const l = text.search(LATIN);
+    const trim = (x) => tidyName(x.replace(/^[\s()[\]/|,;:–-]+|[\s()[\]/|,;:–-]+$/g, ''));
+    const [head, tail] = [text.slice(0, Math.max(k, l)), text.slice(Math.max(k, l))];
+    const [en, km] = k < l ? [tail, head] : [head, tail];
+    if (!KHMER.test(en) && !LATIN.test(km)) return { en: trim(en), km: trim(km) };
+    return { en: trim(text.replace(/[\u1780-\u17ff]+/g, ' ')), km: trim(text.replace(/[A-Za-z]+/g, ' ')) };
+  }
+
+  /** The level a road needs, counted from 0 as the editor does: 0 is Level 1. */
+  const lockOf = (s) => s.lockRank ?? s.rank ?? 0;
+
   /**
    * @param {object} data
    *   segments: roads as the Waze script kit returns them
@@ -129,7 +315,8 @@ const RoadCheckCore = (() => {
    *   pending: lines of suggestions that still wait for review
    *   waitingBoxes: areas [west, south, east, north] where a suggested new road still waits
    *   targetIds: ids to check, or null for every road given
-   *   viewBox: [west, south, east, north] to keep findings inside, or null
+   *   ownIds: roads this person edited. They are checked first, and their findings carry own: true
+   *   viewBox: [west, south, east, north] to keep findings inside, or null. Findings on own roads stay
    * @returns {Array} findings, the most serious first
    */
   function check(data, options = {}) {
@@ -150,15 +337,23 @@ const RoadCheckCore = (() => {
       });
     const grid = gridOf(roads);
     const wanted = data.targetIds ? new Set(data.targetIds) : null;
-    const targets = wanted ? roads.filter((r) => wanted.has(r.s.id)) : roads;
+    const mine = new Set(data.ownIds || []);
+    const asked = wanted ? roads.filter((r) => wanted.has(r.s.id)) : roads;
+    const targets = mine.size ? [...asked.filter((r) => mine.has(r.s.id)), ...asked.filter((r) => !mine.has(r.s.id))] : asked;
 
+    const streets = new Map((data.streets || []).map((x) => [x.id, x]));
     const out = [];
+    const seenKeys = new Set();
+    let own = false; // is the road being checked one of this person's own?
     const add = (type, ids, at, extra = {}) => {
       const [lon, lat] = proj.from(at);
-      if (data.viewBox && (lon < data.viewBox[0] || lat < data.viewBox[1] || lon > data.viewBox[2] || lat > data.viewBox[3])) return;
-      const key = `${type}:${lon.toFixed(5)},${lat.toFixed(5)}`;
-      if (out.some((f) => f.key === key)) return;
-      out.push({ type, key, ids, lon, lat, high: HIGH.has(type), ...extra });
+      const inside = !data.viewBox || (lon >= data.viewBox[0] && lat >= data.viewBox[1] && lon <= data.viewBox[2] && lat <= data.viewBox[3]);
+      if (!inside && !own) return;
+      const place = `${type}:${lon.toFixed(5)},${lat.toFixed(5)}`;
+      const key = extra.key || place;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      out.push({ type, ids, lon, lat, high: HIGH.has(type), own, inside, was: place, ...extra, key });
     };
 
     const othersAt = (nodeId, ownId) => {
@@ -183,8 +378,47 @@ const RoadCheckCore = (() => {
       if (to) pushTurn(to.id, turn.toSegmentFwd ? to.fromNodeId : to.toNodeId, turn);
     }
 
+    // Can a car drive away from this junction on this road, or arrive at it?
+    const leaves = (o, nodeId) => (!o.isAtoB && !o.isBtoA) || (o.isAtoB && o.fromNodeId === nodeId) || (o.isBtoA && o.toNodeId === nodeId);
+    const arrives = (o, nodeId) => (!o.isAtoB && !o.isBtoA) || (o.isAtoB && o.toNodeId === nodeId) || (o.isBtoA && o.fromNodeId === nodeId);
+    /** The other roads at a junction, or null while the editor has not loaded them all. */
+    const joinedTo = (nodeId, ownId) => {
+      const node = nodeId == null ? null : nodes.get(nodeId);
+      if (!node) return null;
+      const list = (node.connectedSegmentIds || []).filter((id) => id !== ownId).map((id) => byId.get(id));
+      return list.every(Boolean) ? list.filter((o) => o.isDrivable !== false) : null;
+    };
+    const lineById = new Map(roads.map((x) => [x.s.id, x.line]));
+    const blockedAt = new Set((data.turns || []).filter((x) => !x.isUTurn && !x.isAllowed).flatMap((x) => [`${x.fromSegmentId}>${x.toSegmentId}`]));
+
+    /** Two parts that could be one road: same settings on both sides, and nothing else joins here. */
+    const couldBeOne = (a, b, nodeId) => {
+      if (a.id === b.id || a.junctionId || b.junctionId) return false;
+      for (const x of [a, b]) if (x.hasClosures || x.hasRestrictions || x.hasHouseNumbers || x.fromNodeId === x.toNodeId) return false;
+      const view = (x, ahead) => ({
+        with: ahead ? x.fwdSpeedLimit ?? null : x.revSpeedLimit ?? null,
+        against: ahead ? x.revSpeedLimit ?? null : x.fwdSpeedLimit ?? null,
+        goes: ahead ? !x.isBtoA : !x.isAtoB,
+        returns: ahead ? !x.isAtoB : !x.isBtoA,
+        same: JSON.stringify([x.roadType, x.primaryStreetId, x.alternateStreetIds || [], x.elevationLevel || 0, x.flagAttributes?.unpaved === true, x.lockRank ?? null]),
+      });
+      if (JSON.stringify(view(a, a.toNodeId === nodeId)) !== JSON.stringify(view(b, b.fromNodeId === nodeId))) return false;
+      if (blockedAt.has(`${a.id}>${b.id}`) && blockedAt.has(`${b.id}>${a.id}`)) return false;
+      const x = a.toNodeId === nodeId ? a.fromNodeId : a.toNodeId;
+      const y = b.toNodeId === nodeId ? b.fromNodeId : b.toNodeId;
+      if (x == null || y == null || x === y) return false;
+      // One road here would make a loop with too few parts
+      const beside = joinedTo(x, a.id);
+      return beside != null && !beside.some((o) => o.fromNodeId === y || o.toNodeId === y);
+    };
+
+    // How many loaded roads carry each street, so that a name note can say whether it is only this one
+    const partsOf = new Map();
+    for (const { s } of roads) if (s.primaryStreetId != null) partsOf.set(s.primaryStreetId, (partsOf.get(s.primaryStreetId) || 0) + 1);
+
     for (const road of targets) {
       const { s, line, box, level } = road;
+      own = mine.has(s.id);
       const middle = line[Math.floor(line.length / 2)];
 
       // Street never set. "None" is a real choice and has a street id, so it passes.
@@ -237,8 +471,65 @@ const RoadCheckCore = (() => {
         if (list && list.length && !list.some((t) => t.isAllowed)) add('turns', [s.id], end.p, { nodeId: end.nodeId });
       }
 
+      // A one-way road that cars can enter but not leave, or leave but not enter
+      if (s.isAtoB !== s.isBtoA && !s.junctionId && !isLoop) {
+        const [entry, exit] = s.isAtoB ? ends : [ends[1], ends[0]];
+        const after = joinedTo(exit.nodeId, s.id);
+        const prior = joinedTo(entry.nodeId, s.id);
+        const listed = (end) => out.some((f) => f.type === 'gap' && f.ids.includes(s.id) && distance(proj.to([f.lon, f.lat]), end.p) < 2);
+        if (after && !after.some((o) => leaves(o, exit.nodeId)) && !listed(exit)) add('trap', [s.id], exit.p);
+        else if (prior && !prior.some((o) => arrives(o, entry.nodeId)) && !listed(entry)) add('trap', [s.id], entry.p);
+      }
+
+      // Nobody set which way cars go
+      if (s.isTwoWay === false && !s.isAtoB && !s.isBtoA) add('direction', [s.id], middle);
+
+      for (const end of ends) {
+        const beside = joinedTo(end.nodeId, s.id);
+        if (!beside) continue;
+        // Two roads that leave a junction on top of each other
+        const outward = (l, atStart) => (atStart ? l : [...l].reverse());
+        const ours = outward(line, end === ends[0]);
+        for (const o of beside) {
+          const theirs = lineById.get(o.id);
+          if (!theirs || o.fromNodeId === o.toNodeId || isLoop || (o.elevationLevel || 0) !== level) continue;
+          const other = outward(theirs, o.fromNodeId === end.nodeId);
+          // The two sides of a divided road often part slowly, so look farther along them
+          const divided = s.isAtoB !== s.isBtoA && o.isAtoB !== o.isBtoA;
+          const reach = Math.min(divided ? 40 : 10, lengthOf(ours) * 0.8, lengthOf(other) * 0.8);
+          if (reach > 3 && distance(pointAt(ours, reach), pointAt(other, reach)) < reach * 0.05) add('overlap', [s.id, o.id], pointAt(ours, reach));
+        }
+        // A junction that joins two equal parts of one road. New ones may be a cut in progress.
+        if (beside.length === 1 && end.nodeId > 0 && nodes.get(end.nodeId).connectedSegmentIds.length === 2 && couldBeOne(s, beside[0], end.nodeId)) add('node', [s.id, beside[0].id], end.p);
+      }
+
+      // The line doubles back on itself
+      for (let i = 1; i < line.length - 1; i++) {
+        const u = [line[i - 1][0] - line[i][0], line[i - 1][1] - line[i][1]];
+        const v = [line[i + 1][0] - line[i][0], line[i + 1][1] - line[i][1]];
+        const size = Math.hypot(...u) * Math.hypot(...v);
+        if (Math.hypot(...u) > 1 && Math.hypot(...v) > 1 && (u[0] * v[0] + u[1] * v[1]) / size > 0.94) {
+          add('bend', [s.id], line[i]);
+          break;
+        }
+      }
+
+      if (Math.abs(level) > 5) add('height', [s.id], middle, { value: level });
+      if (!s.isAtoB && !s.isBtoA && (s.fwdSpeedLimit == null) !== (s.revSpeedLimit == null)) add('halfSpeed', [s.id], middle);
+
+      // Names. One card for a street, however many parts it has
+      const street = streets.get(s.primaryStreetId);
+      if (street && street.name) {
+        const about = (type) => add(type, [s.id], middle, { name: street.name, streetId: street.id, parts: partsOf.get(street.id) || 1, ...(street.id > 0 ? { key: `${type}:street:${street.id}` } : {}) });
+        const kind = scriptOf(street.name);
+        if (!isTidy(street.name)) about('name');
+        if (kind === 'both') about('nameMixed');
+        else if (kind === 'km') about('nameKhmer');
+        else if (writeInFull(street.name) !== tidyName(street.name)) about('nameShort');
+      }
+
       // Too short
-      const metres = line.reduce((sum, p, i) => (i ? sum + distance(p, line[i - 1]) : 0), 0);
+      const metres = lengthOf(line);
       if (metres < opt.minLength && !s.junctionId) add('short', [s.id], middle, { metres });
 
       // Loops
@@ -251,6 +542,10 @@ const RoadCheckCore = (() => {
           break;
         }
       }
+
+      // Faster than Cambodian roads allow: 90 at most, and 120 only on an expressway
+      const top = Math.max(s.fwdSpeedLimit || 0, s.revSpeedLimit || 0);
+      if (top > (s.roadType === 3 || s.roadType === 4 ? 120 : 90)) add('fast', [s.id], middle, { value: Math.round(top) });
 
       for (const other of grid.near(box, 0)) {
         if (other.s.id === s.id) continue;
@@ -280,12 +575,11 @@ const RoadCheckCore = (() => {
       f.waiting = (data.waitingBoxes || []).some((b) => f.lon >= b[0] && f.lat >= b[1] && f.lon <= b[2] && f.lat <= b[3]);
     }
 
-    const order = ['gap', 'isolated', 'turns', 'cross', 'street', 'loop', 'short', 'speed'];
-    return out.sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type));
+    return out.sort((a, b) => ORDER.indexOf(a.type) - ORDER.indexOf(b.type));
   }
 
   /** Roads to color on the map, for one question at a time. */
-  function pick(mode, { segments = [], nodes = [], streets = [] }) {
+  function pick(mode, { segments = [], nodes = [], streets = [], rank = null }) {
     const nodeById = new Map(nodes.map((n) => [n.id, n]));
     const streetById = new Map(streets.map((x) => [x.id, x]));
     const alone = (nodeId) => nodeId != null && nodeById.has(nodeId) && nodeById.get(nodeId).connectedSegmentIds.length === 1;
@@ -297,6 +591,9 @@ const RoadCheckCore = (() => {
       noSpeed: (s) => (!s.isBtoA && s.fwdSpeedLimit == null) || (!s.isAtoB && s.revSpeedLimit == null),
       deadEnd: (s) => s.fromNodeId !== s.toNodeId && (alone(s.fromNodeId) || alone(s.toNodeId)),
       unpaved: (s) => s.flagAttributes?.unpaved === true,
+      // Only roads that already have a main name: one with no name at all is in noName
+      noKhmer: (s) => !!streetById.get(s.primaryStreetId)?.name && ![s.primaryStreetId, ...(s.alternateStreetIds || [])].some((id) => KHMER.test(streetById.get(id)?.name || '')),
+      locked: (s) => rank != null && lockOf(s) > rank,
     };
     return tests[mode] ? segments.filter((s) => s.isDrivable !== false && s.geometry && tests[mode](s)) : [];
   }
@@ -311,7 +608,22 @@ const RoadCheckCore = (() => {
       .map((x) => x.id);
   }
 
-  return { check, pick, sentToday, projector, nearestOnLine, segmentIntersection, DEFAULTS };
+  /**
+   * What someone saved with the script on, from counts kept per day.
+   * @param {object} days such as {'2026-12-25': 4}
+   * @returns {{today, week, streak}} streak: days in a row, up to today or yesterday
+   */
+  function workOf(days, now = new Date()) {
+    const at = (back) => days[dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - back))] || 0;
+    let week = 0;
+    for (let i = 0; i < 7; i++) week += at(i);
+    let streak = 0;
+    for (let i = at(0) ? 0 : 1; at(i); i++) streak++;
+    return { today: at(0), week, streak };
+  }
+  const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  return { tidyName, scriptOf, writeInFull, khmerFor, englishFor, splitName, toKhmerDigits, lockOf, workOf, dayKey, check, pick, sentToday, carriageways, pointAlong, metresOf, cutAt, projector, nearestOnLine, segmentIntersection, DEFAULTS, ORDER };
 })();
 
 /* ------------------------------------------------------------------ */
@@ -322,13 +634,39 @@ const ROAD_CHECK_TEXT = {
     name: 'ពិនិត្យផ្លូវ',
     unofficial: 'មិនមែនជាកម្មវិធីផ្លូវការរបស់ Waze ទេ',
     tabCheck: 'បញ្ហា',
-    tabGuide: 'មេរៀន',
+    tabGuide: 'រៀន',
     tabSettings: 'ការកំណត់',
     tabRoad: 'កែផ្លូវ',
     tabColors: 'ពណ៌',
     tabReview: 'សំណើ',
     fixStreet: 'ដាក់ None',
     fixTurns: 'បើកការបត់ទាំងអស់',
+    fixLoop: 'កាត់ជា 3 កំណាត់',
+    didLoop: 'កាត់ផ្លូវវិលជុំជា 3 កំណាត់',
+    cutTitle: 'កាត់ផ្លូវ',
+    cutHint: 'ចុចប៊ូតុង រួចចុចលើផ្លូវ ត្រង់កន្លែងដែលចង់កាត់។ មិនបាច់លុប ហើយគូរឡើងវិញទេ។',
+    cutStart: 'កាត់ផ្លូវលើផែនទី',
+    cutNow: 'ចុចលើផ្លូវ ត្រង់កន្លែងដែលចង់កាត់។ ចុច Esc ដើម្បីឈប់។',
+    cutStay: 'បន្តកាត់ រហូតដល់ចុច Esc',
+    cutNear: 'ជិតចុងផ្លូវពេក។ សូមកាត់ឱ្យឆ្ងាយពីចុងផ្លូវយ៉ាងតិច 5 ម៉ែត្រ។',
+    cutMiss: 'រកមិនឃើញផ្លូវនៅកន្លែងនោះទេ។',
+    didCut: 'កាត់ផ្លូវជា 2 កំណាត់',
+    splitTitle: 'បំបែកជាផ្លូវឯកទិសពីរ',
+    splitHint: 'សម្រាប់ផ្លូវទ្វេទិសមួយ ដែលមានខណ្ឌកណ្ដាលធំជាង 5 ម៉ែត្រ។',
+    splitGap: 'ចន្លោះរវាងផ្លូវទាំងពីរ',
+    splitEnds: 'ចុងផ្លូវ',
+    endsJoin: 'ភ្ជាប់នៅចំណុចប្រសព្វ',
+    endsFree: 'ទុកចំហ',
+    splitGo: 'បំបែកផ្លូវនេះ',
+    splitTwoWay: 'ផ្លូវនេះមិនមែនជាផ្លូវទ្វេទិសទេ។',
+    splitShort: 'ផ្លូវនេះខ្លីពេកសម្រាប់ចន្លោះនេះ។',
+    splitBusy: 'ផ្លូវនេះមានលេខផ្ទះ ការហាមឃាត់ ឬការបិទផ្លូវ។ សូមបំបែកវាដោយដៃ។',
+    splitLoad: 'សូមរំកិល ឬបង្រួមផែនទី ដើម្បីឱ្យផ្លូវនេះ និងផ្លូវដែលភ្ជាប់វា បង្ហាញទាំងអស់។',
+    splitLoop: 'ផ្លូវវិលជុំមិនអាចបំបែកបែបនេះបានទេ។',
+    didSplit: 'បំបែកជាផ្លូវឯកទិសពីរ។ សូមពិនិត្យទីតាំង និងការបត់នៅចុងទាំងពីរ',
+    setupTitle: 'កំណត់ផ្លូវរហ័ស',
+    copyList: 'ចម្លងបញ្ជីបញ្ហា',
+    keyCut: 'កាត់ផ្លូវ',
     undo: 'ត្រឡប់វិញ',
     done: 'បានកែ៖ {what}។ វាមិនទាន់រក្សាទុកទេ។',
     undone: 'បានត្រឡប់វិញ។',
@@ -340,7 +678,6 @@ const ROAD_CHECK_TEXT = {
     cannotNone: 'ផ្លូវនេះបានកំណត់ Street រួចហើយ។',
     roadPick: 'ជ្រើសរើសផ្លូវមួយលើផែនទី ដើម្បីកែវា។',
     roadOne: 'សូមជ្រើសរើសតែផ្លូវមួយ។ Script នេះកែម្ដងមួយផ្លូវប៉ុណ្ណោះ។',
-    roadNow: 'ឥឡូវនេះ',
     roadType: 'ប្រភេទផ្លូវ',
     speed: 'ល្បឿនកំណត់',
     surface: 'ផ្ទៃផ្លូវ',
@@ -357,8 +694,9 @@ const ROAD_CHECK_TEXT = {
     remove: 'លុប',
     typeHint: 'សម្រាប់ច្រកតូច ឬផ្លូវធំ សូមសួរអ្នកកែកម្រិតខ្ពស់មុន។',
     colorsIntro: 'ដាក់ពណ៌ផ្លូវលើអេក្រង់ ដើម្បីឃើញអ្វីដែលនៅខ្វះ។',
-    colors: { off: 'បិទពណ៌', noName: 'គ្មានឈ្មោះ', noSpeed: 'គ្មានល្បឿនកំណត់', deadEnd: 'ផ្លូវទាល់', unpaved: 'ផ្លូវដី' },
+    colors: { off: 'បិទពណ៌', problems: 'ផ្លូវដែលមានបញ្ហា', noName: 'គ្មានឈ្មោះ', noKhmer: 'គ្មានឈ្មោះខ្មែរ', noSpeed: 'គ្មានល្បឿនកំណត់', deadEnd: 'ផ្លូវទាល់', unpaved: 'ផ្លូវដី', locked: 'សោខ្ពស់ជាងកម្រិតខ្ញុំ' },
     colorsCount: 'ផ្លូវលើអេក្រង់៖ {n}',
+    colorsKey: 'ទឹកក្រូចគឺបញ្ហាធំ។ ខៀវគឺបញ្ហាតូច។ មើលព័ត៌មានលម្អិតក្នុងផ្ទាំង «បញ្ហា»។',
     colorsMany: 'មានផ្លូវច្រើនពេក។ សូមពង្រីកផែនទី។',
     colorsNote: 'None ក៏រាប់ជាគ្មានឈ្មោះដែរ។ វាមិនមែនសុទ្ធតែជាកំហុសទេ។',
     sentToday: 'ផ្ញើថ្ងៃនេះ',
@@ -406,6 +744,115 @@ const ROAD_CHECK_TEXT = {
     clearRight: 'បង្ហាញឡើងវិញនូវអ្វីដែលខ្ញុំបានចុច «ត្រឹមត្រូវហើយ» ({n})',
     scriptsTab: 'ប្រើប៊ូតុង «ពិនិត្យផ្លូវ» នៅខាងលើផែនទី។',
     openPanel: 'បើកផ្ទាំងពិនិត្យ',
+    // Problems
+    allKinds: 'គ្រប់ប្រភេទ ({n})',
+    kindOf: '{title} ({n})',
+    filterLabel: 'បង្ហាញតែ',
+    position: '{i} ក្នុង {n}',
+    pressNext: 'ចុច «បន្ទាប់» ដើម្បីមើលម្ដងមួយ',
+    goBack: 'មុន',
+    edit: 'កែផ្លូវនេះ',
+    street3d: 'Street View',
+    noPhoto: 'គ្មានរូបថត Street View នៅជិតនេះទេ។',
+    askHelp: 'ចម្លងសារសុំជំនួយ',
+    helpTitle: 'សុំជំនួយលើផ្លូវនេះ',
+    manyParts: 'Street នេះមាន {n} កំណាត់លើផែនទី។ កុំប្ដូរតែមួយកំណាត់។ សូមជ្រើសរើសមួយកំណាត់ ចុច Ctrl + A ដើម្បីជ្រើសរើសផ្លូវទាំងមូល រួចប្ដូរក្នុង Address។',
+    copyName: 'ចម្លងឈ្មោះពេញ',
+    startTitle: 'ទើបចាប់ផ្ដើមមែនទេ?',
+    startWords: 'រៀនម្ដងមួយជំហាន ហើយ Script គូសចំណាំឱ្យអ្នក។ បានធ្វើ {n} ក្នុង {m}។',
+    startGo: 'បើកជំហានដំបូង',
+    startHide: 'មិនបាច់ទេ',
+    newsTitle: 'មានអ្វីថ្មីក្នុងកំណែ 4',
+    news: 'ដាក់ឈ្មោះជាអង់គ្លេស និងខ្មែរ មើលបញ្ហាម្ដងមួយដោយ Alt + J ពិនិត្យមុនផ្ញើ រៀនម្ដងមួយជំហាន និងស្វែងរកន័យពាក្យក្នុងកម្មវិធី។ ការកំណត់ចាស់របស់អ្នកនៅដដែល។',
+    newsOk: 'យល់ហើយ',
+    practiceOn: 'Practice mode៖ អ្វីៗនៅទីនេះមិនត្រូវបានរក្សាទុកទេ។ សាកល្បងដោយសេរី។',
+    // Edit
+    thisRoad: 'ផ្លូវដែលបានជ្រើសរើស',
+    noName: 'គ្មានឈ្មោះ',
+    levelNow: 'កម្រិត {n}',
+    lockedNote: 'ផ្លូវនេះចាក់សោកម្រិត {n} ហើយអ្នកជាកម្រិត {m}។ អ្នកមិនអាចកែវាដោយខ្លួនឯងបានទេ។ សូមសុំឱ្យគេបើកសោ។',
+    copyUnlock: 'ចម្លងសារសុំបើកសោ',
+    unlockPage: 'កន្លែងសុំបើកសោ',
+    nameTitle: 'ឈ្មោះផ្លូវ',
+    nameHint: 'ដាក់ឈ្មោះអង់គ្លេសជាឈ្មោះចម្បង និងឈ្មោះខ្មែរជាឈ្មោះទីពីរ។ សរសេរពាក្យពេញ។ បើមិនដឹងច្បាស់ កុំស្មាន។',
+    nameEn: 'ឈ្មោះអង់គ្លេស (ឈ្មោះចម្បង)',
+    nameKm: 'ឈ្មោះខ្មែរ (ឈ្មោះទីពីរ)',
+    nameIdeas: 'អាចដាក់៖',
+    nameNear: 'ផ្លូវដែលភ្ជាប់៖',
+    nameSplit: 'បំបែកជាពីរប្រអប់',
+    nameApply: 'ដាក់ឈ្មោះលើផ្លូវនេះ',
+    nameNeedEn: 'សូមបញ្ចូលឈ្មោះអង់គ្លេសជាមុនសិន។ ឈ្មោះខ្មែរជាឈ្មោះទីពីរ។',
+    nameWrongEn: 'ប្រអប់អង់គ្លេសមានអក្សរខ្មែរ។ សូមដាក់អក្សរខ្មែរក្នុងប្រអប់ខាងក្រោម។',
+    nameWrongKm: 'ប្រអប់ខ្មែរមិនទាន់មានអក្សរខ្មែរទេ។',
+    nameNoCity: 'រកមិនឃើញទីក្រុងសម្រាប់ផ្លូវនេះទេ។ សូមបំពេញ Address ក្នុង Waze ជាមុនសិន។',
+    didName: 'ឈ្មោះ {name}',
+    lawHint: 'បើគ្មានស្លាក ច្បាប់កម្ពុជាកំណត់រថយន្ត 40 ក្នុងទីក្រុង និង 80 ក្រៅទីក្រុង។',
+    // Before you save
+    beforeTitle: 'មុនរក្សាទុក',
+    beforeNone: 'អ្នកមិនទាន់មានការកែដែលមិនទាន់រក្សាទុកទេ។',
+    beforeEdits: 'ការកែមិនទាន់រក្សាទុក៖ {n}',
+    beforeHigh: 'បញ្ហាធំលើផ្លូវដែលអ្នកកែ៖ {n}',
+    beforeHighNone: 'គ្មានបញ្ហាធំលើផ្លូវដែលអ្នកកែទេ',
+    beforeLow: 'បញ្ហាតូច៖ {n}។ សូមមើលម្ដង',
+    beforeMetric: 'ល្បឿនបង្ហាញជា km/h',
+    beforeImperial: 'ល្បឿននៅបង្ហាញជា mph',
+    beforeLeft: 'សំណើនៅសល់ថ្ងៃនេះ៖ ប្រហែល {n}',
+    beforeReady: 'មើលទៅរួចរាល់ហើយ។ សូមមើលផែនទីម្ដងទៀត រួចរក្សាទុកដោយខ្លួនឯង។',
+    look: 'មើល',
+    noteTitle: 'សារប្រាប់អ្នកពិនិត្យ',
+    noteHint: 'អ្នកពិនិត្យងាយយល់ព្រម ពេលដឹងថាអ្នកដឹងតាមណា។ ជ្រើសរើស ចម្លង រួចបិទភ្ជាប់ ពេល Waze សួរមូលហេតុក្រោយចុច Send for review។',
+    noteSources: { sign: 'ឃើញស្លាកផ្ទាល់', drive: 'ធ្លាប់បើកបរទីនេះ', photo: 'រូបផ្កាយរណប', view: 'Street View', local: 'អ្នកស្រុកប្រាប់' },
+    noteNew: 'គូរផ្លូវថ្មី {n}',
+    noteChanged: 'កែផ្លូវ {n}',
+    noteSource: 'ប្រភព៖ {list}',
+    noteEmpty: 'កែផ្លូវមួយសិន រួចសារនឹងបង្ហាញនៅទីនេះ។',
+    noteCopy: 'ចម្លងសារ',
+    waitingTitle: 'សំណើរង់ចាំការពិនិត្យនៅតំបន់នេះ',
+    // Learn
+    search: 'ស្វែងរកមេរៀន ឬពាក្យ',
+    searchNone: 'រកមិនឃើញទេ។ សាកពាក្យខ្លីជាងនេះ ជាខ្មែរ ឬអង់គ្លេស។',
+    parts: { path: 'ជំហានដំបូង', lessons: 'មេរៀន', words: 'ពាក្យ', local: 'ច្បាប់កម្ពុជា', keys: 'គ្រាប់ចុច' },
+    pathIntro: 'ធ្វើម្ដងមួយជំហាន។ Script គូសចំណាំឱ្យ ពេលអ្នកធ្វើរួច។ អ្នកក៏អាចគូសដោយខ្លួនឯងបានដែរ។',
+    pathDone: 'អស្ចារ្យ! អ្នកបានធ្វើគ្រប់ជំហានហើយ។ ឥឡូវជួយអ្នកថ្មីម្នាក់ទៀត។',
+    pathCount: '{n} ក្នុង {m} ជំហាន',
+    path: {
+      units: ['ប្ដូរទៅ km/h', 'កម្ពុជាប្រើ km/h។ បើកម្មវិធីបង្ហាញ mph ប៊ូតុងប្ដូរនឹងបង្ហាញក្នុងផ្ទាំង «បញ្ហា»។'],
+      practice: ['សាកល្បងក្នុង Practice mode', 'ចេញពីគណនី Waze រួចចុច Try practice mode នៅខាងលើស្ដាំ។ បើឃើញសារ switch now សូមចុចវា ដើម្បីមើលផែនទីកម្ពុជា។ នៅទីនោះ គ្មានអ្វីត្រូវបានរក្សាទុកទេ ដូច្នេះអ្នកមិនអាចធ្វើឱ្យខូចផែនទីពិតបានទេ។'],
+      show: ['មើលបញ្ហាមួយលើផែនទី', 'ក្នុងផ្ទាំង «បញ្ហា» ជ្រើសរើស «ទាំងអស់លើអេក្រង់» រួចចុច «បន្ទាប់»។ អាន «ហេតុអ្វី?» ដើម្បីយល់។'],
+      select: ['ជ្រើសរើសផ្លូវមួយ', 'ចុចលើផ្លូវមួយលើផែនទី រួចបើកផ្ទាំង «កែផ្លូវ» ដើម្បីមើលឈ្មោះ ប្រភេទ និងកម្រិតសោ។'],
+      draw: ['គូរ និងភ្ជាប់ផ្លូវមួយ', 'ចុចគ្រាប់ចុច I។ ចុចលើផ្លូវចាស់ដើម្បីចាប់ផ្ដើម ចុចតាមផ្លូវ រួចចុចពីរដងដើម្បីបញ្ចប់។ ត្រូវឃើញចំណុចមូលត្រង់កន្លែងភ្ជាប់។'],
+      name: ['ដាក់ឈ្មោះផ្លូវ ឬ None', 'ជ្រើសរើសផ្លូវ រួចប្រើ «ឈ្មោះផ្លូវ» ក្នុងផ្ទាំង «កែផ្លូវ»។ បើមិនស្គាល់ឈ្មោះ សូមដាក់ None។'],
+      before: ['ពិនិត្យមុនរក្សាទុក', 'បើកផ្ទាំង «សំណើ» ហើយមើល «មុនរក្សាទុក»។ កែបញ្ហាធំៗឱ្យអស់។'],
+      save: ['រក្សាទុកការងារដំបូង', 'ចូលគណនី កែផ្លូវតូចមួយនៅជិតផ្ទះអ្នក ដែលអ្នកស្គាល់ច្បាស់ រួចចុច Save ដោយខ្លួនឯង។'],
+      hello: ['ជម្រាបសួរសហគមន៍', 'បើកវេទិកា Waze កម្ពុជា ហើយសរសេរសួស្ដី។ អ្នកកែចាស់ៗអាចជួយ និងបើកសោផ្លូវឱ្យអ្នក។'],
+    },
+    openForum: 'បើកវេទិកាកម្ពុជា',
+    workTitle: 'ការងាររបស់ខ្ញុំ',
+    workToday: 'ថ្ងៃនេះ',
+    workWeek: '7 ថ្ងៃ',
+    workTotal: 'សរុប',
+    workStreak: 'ថ្ងៃជាប់គ្នា',
+    workNote: 'ផ្លូវដែលអ្នកបានរក្សាទុកពេលបើក Script ក្នុងកម្មវិធីរុករកនេះ។ វាមិនមែនជាចំនួនកែផ្លូវការរបស់ Waze ទេ។',
+    workGoal: 'គោលដៅបន្ទាប់៖ {n} ផ្លូវ',
+    workNone: 'រក្សាទុកផ្លូវដំបូង ហើយលេខនឹងបង្ហាញនៅទីនេះ។',
+    profile: 'ទំព័ររបស់ខ្ញុំលើ Waze',
+    localIntro: 'ស្លាកសញ្ញាមកមុនជានិច្ច។ លេខទាំងនេះប្រើពេលគ្មានស្លាក។',
+    local: [
+      ['ល្បឿនពេលគ្មានស្លាក', [['ក្នុងទីក្រុង និងទីប្រជុំជន', '40 km/h'], ['ម៉ូតូ និងកង់បី ក្នុងទីក្រុង', '30 km/h'], ['ក្រៅទីក្រុង', '80 km/h'], ['ក្រៅទីក្រុង ផ្លូវមានខណ្ឌ និង 4 គន្លងឡើងទៅ', '90 km/h'], ['មុខសាលារៀន', '30 km/h'], ['ផ្លូវល្បឿនលឿន ភ្នំពេញ ព្រះសីហនុ', '120 km/h']], 'អនុក្រឹត្យស្ដីពីល្បឿនយានយន្ត ឆ្នាំ 2015 មាត្រា 5។ លេខសម្រាប់មុខសាលារៀន និងផ្លូវល្បឿនលឿន មកពីព័ត៌មានផ្លូវការដទៃ។ សូមពិនិត្យស្លាកសញ្ញាជានិច្ច។'],
+      ['កម្រិតសោដែលគេប្រើ', [['Street', 'កម្រិត 1'], ['Primary Street', 'កម្រិត 2 ទៅ 3'], ['Minor Highway', 'កម្រិត 4'], ['Major Highway, Freeway', 'កម្រិត 5']], 'តាមការពិភាក្សារបស់សហគមន៍កម្ពុជា ឆ្នាំ 2019។ មិនមែនជាច្បាប់ផ្លូវការទេ។'],
+      ['ឈ្មោះផ្លូវ', [['ឈ្មោះចម្បង', 'Street 271'], ['ឈ្មោះទីពីរ', 'ផ្លូវលេខ ២៧១'], ['កុំសរសេរ', 'St. 271 ផ្លូវ ២៧១']], 'តាមសំណើរបស់អ្នកកែកម្ពុជា ក្នុងវេទិកា Waze ខែតុលា 2026។ មិនមែនជាច្បាប់ផ្លូវការទេ។'],
+      ['កម្រិតអ្នកកែ', [['កម្រិត 1', '10 សំណើក្នុងមួយថ្ងៃ'], ['កម្រិត 2', '3,000 ការកែ'], ['កម្រិត 3', '25,000 ការកែ'], ['កម្រិត 4 ឡើងទៅ', 'ត្រូវមានការយល់ព្រម']], 'តាមទំព័រជំនួយរបស់ Waze។'],
+    ],
+    linksTitle: 'កន្លែងសួរ និងរៀនបន្ថែម',
+    links: { forum: 'វេទិកា Waze កម្ពុជា', unlock: 'សុំបើកសោផ្លូវ', wiki: 'មគ្គុទេសក៍កែផែនទីរបស់ Waze (អង់គ្លេស)', training: 'Wazer to Wazer៖ វគ្គរៀន (អង់គ្លេស)', script: 'រាយការណ៍បញ្ហា Script' },
+    textSize: 'ទំហំអក្សរ',
+    sizes: { 1: 'ធម្មតា', 1.15: 'ធំ', 1.3: 'ធំណាស់' },
+    keyNext: 'បញ្ហាបន្ទាប់',
+    keyBack: 'បញ្ហាមុន',
+    stepDone: 'ធ្វើរួចហើយ',
+    workThanks: 'រក្សាទុក {n} ផ្លូវហើយ។ អរគុណដែលជួយផែនទីកម្ពុជា!',
+    namePlace: 'ឧទាហរណ៍៖ {name}',
+    newTab: 'បើកក្នុងផ្ទាំងថ្មី',
     findings: {
       gap: {
         title: 'ផ្លូវមិនទាន់ភ្ជាប់',
@@ -447,19 +894,130 @@ const ROAD_CHECK_TEXT = {
         detail: 'ល្បឿន {v} km/h មិនដូចលេខលើស្លាកសញ្ញាទេ។',
         why: 'ប្រហែលជាបានបញ្ចូលពេលកម្មវិធីបង្ហាញ mph។ សូមដាក់តែល្បឿនដែលឃើញលើស្លាកសញ្ញា។',
       },
+      trap: {
+        title: 'ផ្លូវឯកទិស គ្មានច្រកចូល ឬចេញ',
+        detail: 'រថយន្តចូលហើយចេញមិនបាន ឬចូលមិនបាន ត្រង់ចុងផ្លូវនេះ។',
+        why: 'ពិនិត្យទិសដៅផ្លូវនេះ និងផ្លូវដែលភ្ជាប់វា។ បើគេបើកបានទាំងពីរទិស សូមប្ដូរវាទៅជាផ្លូវទ្វេទិស។',
+      },
+      direction: {
+        title: 'មិនទាន់កំណត់ទិសដៅ',
+        detail: 'ផ្លូវនេះមិនប្រាប់ថាបើកទៅទិសណាទេ។',
+        why: 'ជ្រើសរើសផ្លូវ រួចកំណត់ថាវាជាផ្លូវទ្វេទិស ឬឯកទិស។ បើមិនកំណត់ Waze មិនអាចប្រើផ្លូវនេះបានទេ។',
+      },
+      overlap: {
+        title: 'ផ្លូវពីរត្រួតលើគ្នា',
+        detail: 'ផ្លូវពីរចេញពីចំណុចតែមួយ ហើយនៅលើគ្នា។',
+        why: 'ប្រហែលជាមានគេគូរផ្លូវដដែលពីរដង។ ទុកផ្លូវចាស់ ហើយកែផ្លូវថ្មី ឬអូសវាចេញពីគ្នា។',
+      },
+      bend: {
+        title: 'ផ្លូវបត់ត្រឡប់មកវិញ',
+        detail: 'ត្រង់ចំណុចនេះ ខ្សែផ្លូវបត់ត្រឡប់ស្រួចពេក។',
+        why: 'ប្រហែលជាមានចំណុចមួយដាក់ខុសកន្លែង។ ពង្រីកផែនទី រួចអូស ឬលុបចំណុចនោះ។ បើផ្លូវពិតជាបត់បែបនេះ សូមចុច «ត្រឹមត្រូវហើយ»។',
+      },
+      halfSpeed: {
+        title: 'មានល្បឿនតែម្ខាង',
+        detail: 'ផ្លូវទ្វេទិសនេះមានល្បឿនកំណត់តែមួយទិស។',
+        why: 'មើលស្លាកសញ្ញានៅទិសម្ខាងទៀត រួចបញ្ចូលល្បឿន បើអ្នកដឹងច្បាស់។',
+      },
+      height: {
+        title: 'កម្ពស់ផ្លូវមិនធម្មតា',
+        detail: 'Elevation នៃផ្លូវនេះគឺ {v}។',
+        why: 'ផ្លូវធម្មតាប្រើ Ground។ ស្ពានមួយជាន់ប្រើ 1។ លេខធំប្រហែលជាចុចខុស។',
+      },
+      fast: {
+        title: 'ល្បឿនលឿនពេក',
+        detail: 'ល្បឿន {v} km/h លើសច្បាប់កម្ពុជាសម្រាប់ផ្លូវប្រភេទនេះ។',
+        why: 'តាមច្បាប់ ល្បឿនខ្ពស់បំផុតគឺ 90 ក្រៅទីក្រុង និង 120 លើផ្លូវល្បឿនលឿន។ មើលស្លាកសញ្ញាម្ដងទៀត។ បើស្លាកពិតជាសរសេរបែបនេះ សូមចុច «ត្រឹមត្រូវហើយ»។',
+      },
+      nameMixed: {
+        title: 'ខ្មែរ និងអង់គ្លេសនៅក្នុងឈ្មោះតែមួយ',
+        detail: 'ឈ្មោះបច្ចុប្បន្ន៖ {name}',
+        why: 'សំឡេងណែនាំផ្លូវអាចអានឈ្មោះលាយគ្នាមិនត្រូវ។ ដាក់អង់គ្លេសជាឈ្មោះចម្បង និងខ្មែរជាឈ្មោះទីពីរ (alternate)។',
+      },
+      nameKhmer: {
+        title: 'ឈ្មោះចម្បងមានតែអក្សរខ្មែរ',
+        detail: 'ឈ្មោះបច្ចុប្បន្ន៖ {name}',
+        why: 'អ្នកកែកម្ពុជាស្នើឱ្យដាក់ឈ្មោះអង់គ្លេសជាឈ្មោះចម្បង ដើម្បីឱ្យគ្រប់គ្នាស្វែងរកឃើញ ហើយដាក់ឈ្មោះខ្មែរជាឈ្មោះទីពីរ (alternate)។',
+      },
+      nameShort: {
+        title: 'ឈ្មោះផ្លូវសរសេរកាត់',
+        detail: '{name} គួរសរសេរពេញថា {full}។',
+        why: 'អ្នកកែកម្ពុជាស្នើឱ្យសរសេរពាក្យពេញ ដើម្បីឱ្យសំឡេងអានត្រឹមត្រូវ។ សម្រាប់ផ្លូវធំៗ សូមសួរអ្នកកែកម្រិតខ្ពស់មុនប្ដូរ។',
+      },
+      name: {
+        title: 'ឈ្មោះផ្លូវមានដកឃ្លា ឬតួអក្សរលាក់',
+        detail: 'មានដកឃ្លាលើស ឬតួអក្សរដែលមើលមិនឃើញក្នុងឈ្មោះ {name}។',
+        why: 'Waze អាចរាប់វាជាផ្លូវពីរផ្សេងគ្នា។ ដាក់ឈ្មោះឡើងវិញក្នុង «ឈ្មោះផ្លូវ» ហើយ Script នឹងសម្អាតវាឱ្យ។',
+      },
+      node: {
+        title: 'ចំណុចប្រសព្វប្រហែលជាមិនចាំបាច់',
+        detail: 'ផ្លូវពីរកំណាត់នេះមានព័ត៌មានដូចគ្នា ហើយគ្មានផ្លូវផ្សេងភ្ជាប់ទេ។',
+        why: 'អាចបញ្ចូលវាជាផ្លូវតែមួយ៖ ជ្រើសរើសចំណុចនោះ រួចលុបវា។ បើអ្នកទុកវាដោយមានហេតុផល សូមចុច «ត្រឹមត្រូវហើយ»។',
+      },
     },
-    guideIntro: 'សង្ខេបពី Wazeopedia។ ច្បាប់ក្នុងស្រុក សូមសួរអ្នកកែកម្រិតខ្ពស់។',
+    guideIntro: 'សង្ខេបពី Wazeopedia និងការពិភាក្សារបស់អ្នកកែកម្ពុជា។ ចុចលើមេរៀនមួយ ដើម្បីអាន។',
+    /* Each lesson: title, the idea, then the steps */
     guide: [
-      ['ភ្ជាប់ផ្លូវ', 'ចុងផ្លូវត្រូវនៅលើផ្លូវមួយទៀត។ ចំណុចមូលមានន័យថាភ្ជាប់ហើយ។ ផ្លូវដែលប៉ះគ្នាតែមើលឃើញ មិនប្រាកដថាភ្ជាប់ទេ។'],
-      ['ឈ្មោះផ្លូវ', 'ផ្លូវថ្មីនីមួយៗត្រូវកំណត់ Street។ បើមិនស្គាល់ឈ្មោះ សូមជ្រើសរើស None។ កុំស្មានឈ្មោះ។'],
-      ['ការបត់', 'ក្រោយភ្ជាប់ផ្លូវ សូមពិនិត្យព្រួញនៅចំណុចប្រសព្វ។ ចុច W ដើម្បីបើកទាំងអស់ រួចបិទតែការបត់ដែលហាមឃាត់។'],
-      ['គូរឱ្យសាមញ្ញ', 'មិនបាច់គូរតាមគ្រប់កោងតូចៗទេ។ កុំបំបែកផ្លូវជាពីរ បើចន្លោះកណ្ដាលតូចជាង 5 ម៉ែត្រ។'],
-      ['ស្ពាន', 'ផ្លូវដែលឆ្លងពីលើគ្នា មិនត្រូវមានចំណុចប្រសព្វទេ។ សូមដាក់ Elevation ឱ្យខុសគ្នា។'],
-      ['ផ្លូវវិលជុំ', 'ផ្លូវវិលជុំត្រូវមានយ៉ាងតិច 3 កំណាត់។ កំណាត់នីមួយៗយ៉ាងតិច 5 ម៉ែត្រ។'],
-      ['កុំលុបផ្លូវចាស់', 'ការលុបផ្លូវធ្វើឱ្យបាត់ទិន្នន័យល្បឿនរបស់វា។ បើអាច សូមកែផ្លូវចាស់ ជំនួសការគូរថ្មី។'],
-      ['ល្បឿនកំណត់', 'ប្ដូរទៅ km/h មុនសិន។ ដាក់ល្បឿនតាមស្លាកសញ្ញា ហើយពិនិត្យទិសទាំងពីរ។'],
-      ['ច្រកតូច', 'ប្រភេទផ្លូវសម្រាប់ច្រកតូចៗ មិនទាន់មានច្បាប់ក្នុងស្រុកច្បាស់លាស់ទេ។ សូមសួរអ្នកកែកម្រិតខ្ពស់មុនប្ដូរ។'],
-      ['មុនផ្ញើ', 'អ្នកកែកម្រិត 1 ផ្ញើសំណើបាន 10 ក្នុងមួយថ្ងៃ។ សូមពិនិត្យឱ្យហើយ មុនផ្ញើ។'],
+      ['គូរផ្លូវថ្មី', 'គូរតែផ្លូវដែលអ្នកដឹងថាមានពិត និងឡានអាចបើកបាន។ មើលជាមុនសិនថាផ្លូវនោះមានរួចហើយឬនៅ។', ['ពង្រីកផែនទី ដើម្បីឃើញផ្លូវច្បាស់លើរូបផ្កាយរណប។', 'ចុចគ្រាប់ចុច I រួចចុចលើផ្លូវចាស់ ត្រង់កន្លែងដែលផ្លូវថ្មីចេញ។', 'ចុចតាមកណ្ដាលផ្លូវ។ ដាក់ចំណុចតែត្រង់កន្លែងដែលផ្លូវបត់។', 'ចុចពីរដងដើម្បីបញ្ចប់ រួចកំណត់ឈ្មោះ ប្រភេទ និងទិសដៅ។']],
+      ['ភ្ជាប់ផ្លូវ', 'ចុងផ្លូវត្រូវនៅលើផ្លូវមួយទៀត។ ចំណុចមូលមានន័យថាភ្ជាប់ហើយ។ ផ្លូវដែលប៉ះគ្នាតែមើលឃើញ មិនប្រាកដថាភ្ជាប់ទេ។', ['ជ្រើសរើសផ្លូវ រួចអូសចុងវាទៅលើផ្លូវមួយទៀត។', 'លែងពេលឃើញចំណុចមូល។', 'បើមានជញ្ជាំង ឬប្រឡាយខណ្ឌ កុំភ្ជាប់។']],
+      ['ឈ្មោះផ្លូវ', 'ផ្លូវនីមួយៗត្រូវកំណត់ Street។ អង់គ្លេសជាឈ្មោះចម្បង និងខ្មែរជាឈ្មោះទីពីរ។ កុំដាក់ភាសាពីរក្នុងប្រអប់តែមួយ។', ['ជ្រើសរើសផ្លូវ រួចបើក «ឈ្មោះផ្លូវ» ក្នុងផ្ទាំង «កែផ្លូវ»។', 'សរសេរពាក្យពេញ៖ Street 271 មិនមែន St. 271 ទេ។', 'បើមិនស្គាល់ឈ្មោះ សូមដាក់ None។ កុំស្មាន។']],
+      ['ការបត់', 'ព្រួញបៃតងមានន័យថាបត់បាន។ ព្រួញក្រហមមានន័យថាហាមបត់។ បើព្រួញខុស Waze នាំអ្នកបើកបរខុសផ្លូវ។', ['ក្រោយភ្ជាប់ផ្លូវ សូមចុចលើចំណុចប្រសព្វ ដើម្បីមើលព្រួញ។', 'ចុច W ដើម្បីបើកទាំងអស់។', 'បិទតែការបត់ដែលមានស្លាកហាម ឬដែលបត់មិនបានពិតប្រាកដ។']],
+      ['ទិសដៅផ្លូវ', 'ផ្លូវថ្មីត្រូវកំណត់ថាជាផ្លូវទ្វេទិស ឬឯកទិស។', ['ជ្រើសរើសផ្លូវ រួចចុច R ដើម្បីប្ដូរទិសដៅ។', 'មើលព្រួញលើផ្លូវ ឱ្យត្រូវនឹងស្លាកសញ្ញា។', 'បើមិនប្រាកដ សូមមើល Street View ឬសួរអ្នកស្រុក។']],
+      ['ប្រភេទផ្លូវ', 'ប្រភេទផ្លូវប្រាប់ Waze ថាផ្លូវណាសំខាន់។ ផ្លូវភាគច្រើនក្នុងភូមិ និងបុរី ជាប្រភេទ Street។', ['Street៖ ផ្លូវធម្មតាក្នុងភូមិ និងក្រុង។', 'Parking Lot Road៖ ផ្លូវក្នុងចំណត។', 'Private Road៖ ផ្លូវឯកជន ដែលមិនមែនអ្នកណាក៏ចូលបាន។', 'ច្រកតូច ឬផ្លូវធំ៖ សូមសួរអ្នកកែកម្រិតខ្ពស់មុនប្ដូរ។']],
+      ['ល្បឿនកំណត់', 'ប្ដូរទៅ km/h មុនសិន។ ដាក់ល្បឿនតាមស្លាកសញ្ញា ហើយពិនិត្យទិសទាំងពីរ។', ['មើលស្លាកដោយផ្ទាល់ ឬក្នុង Street View។ មើលកាលបរិច្ឆេទរូបថតផង។', 'កាត់ផ្លូវត្រង់កន្លែងដែលល្បឿនប្ដូរ។', 'បើគ្មានស្លាក សូមអាន «ច្បាប់កម្ពុជា» ហើយកុំស្មាន។']],
+      ['គូរឱ្យសាមញ្ញ', 'ចំណុចតិច ធ្វើឱ្យផ្លូវស្អាត និងងាយកែ។ មិនបាច់គូរតាមគ្រប់កោងតូចៗទេ។', ['លុបចំណុចដែលមិនចាំបាច់៖ ដាក់កណ្ដុរលើវា រួចចុច D។', 'កុំបំបែកផ្លូវជាពីរ បើចន្លោះកណ្ដាលតូចជាង 5 ម៉ែត្រ។']],
+      ['កាត់ និងបំបែកផ្លូវ', 'កាត់ផ្លូវពេលឈ្មោះ ប្រភេទ ឬល្បឿនប្ដូរនៅពាក់កណ្ដាលផ្លូវ។ បំបែកជាផ្លូវឯកទិសពីរ តែពេលមានខណ្ឌកណ្ដាលពិតប្រាកដ។', ['ចុច Alt + C រួចចុចលើផ្លូវត្រង់កន្លែងកាត់។', 'ក្រោយបំបែក សូមពិនិត្យការបត់នៅចុងទាំងពីរ។']],
+      ['ស្ពាន', 'ផ្លូវដែលឆ្លងពីលើគ្នា មិនត្រូវមានចំណុចប្រសព្វទេ។', ['ជ្រើសរើសផ្លូវលើស្ពាន រួចដាក់ Elevation ជា 1។', 'ផ្លូវខាងក្រោមនៅ Ground។']],
+      ['ផ្លូវវិលជុំ និងរង្វង់មូល', 'ផ្លូវវិលជុំត្រូវមានយ៉ាងតិច 3 កំណាត់។ កំណាត់នីមួយៗយ៉ាងតិច 5 ម៉ែត្រ។', ['សម្រាប់រង្វង់មូលពិត សូមចុច O រួចគូររង្វង់មូលរបស់ Waze។', 'សម្រាប់ផ្លូវវិលជុំក្នុងបុរី សូមបន្ថែមចំណុចប្រសព្វ ឱ្យបាន 3 កំណាត់។']],
+      ['កុំលុបផ្លូវចាស់', 'ការលុបផ្លូវធ្វើឱ្យបាត់ទិន្នន័យល្បឿនរបស់វា។ បើអាច សូមកែផ្លូវចាស់ ជំនួសការគូរថ្មី។', ['អូសផ្លូវចាស់ទៅទីតាំងត្រឹមត្រូវ។', 'កែឈ្មោះ និងទិសដៅ។', 'លុបតែពេលផ្លូវនោះពិតជាគ្មាន។']],
+      ['ផ្លូវចាក់សោ', 'ផ្លូវធំៗត្រូវចាក់សោ ដើម្បីការពារកំហុស។ បើសោខ្ពស់ជាងកម្រិតអ្នក អ្នកអាចសុំឱ្យគេបើក។', ['ជ្រើសរើសផ្លូវ រួចមើលកម្រិតសោក្នុងផ្ទាំង «កែផ្លូវ»។', 'ចុច «ចម្លងសារសុំបើកសោ» រួចសរសេរហេតុផល។', 'បិទភ្ជាប់សារក្នុងវេទិកា Waze កម្ពុជា។']],
+      ['មុនផ្ញើ', 'អ្នកកែកម្រិត 1 ផ្ញើសំណើបាន 10 ក្នុងមួយថ្ងៃ ហើយសំណើមួយមានការកែបានដល់ 10។ សូមធ្វើឱ្យសំណើនីមួយៗល្អ។', ['បើកផ្ទាំង «សំណើ» រួចមើល «មុនរក្សាទុក»។', 'កែបញ្ហាធំៗឱ្យអស់។', 'ចម្លងសារប្រាប់អ្នកពិនិត្យថា អ្នកដឹងតាមណា។']],
+    ],
+    /* Words in the editor, which has no Khmer of its own */
+    words: [
+      ['Segment', 'ផ្លូវមួយកំណាត់ ពីចំណុចប្រសព្វមួយ ទៅចំណុចប្រសព្វមួយទៀត។'],
+      ['Node, Junction', 'ចំណុចមូលត្រង់កន្លែងផ្លូវភ្ជាប់គ្នា ឬចុងផ្លូវ។'],
+      ['Geometry point', 'ចំណុចតូចលើខ្សែផ្លូវ សម្រាប់ធ្វើឱ្យខ្សែបត់តាមផ្លូវពិត។'],
+      ['Address', 'ប្រទេស ទីក្រុង និងឈ្មោះផ្លូវ។'],
+      ['Street name', 'ឈ្មោះចម្បងរបស់ផ្លូវ ដែលបង្ហាញលើផែនទី។'],
+      ['Alternate name', 'ឈ្មោះទីពីររបស់ផ្លូវ។ ដាក់ឈ្មោះខ្មែរនៅទីនេះ។'],
+      ['None', 'ប្រាប់ថាផ្លូវគ្មានឈ្មោះ ឬមិនស្គាល់ឈ្មោះ។'],
+      ['Direction', 'ទិសដៅដែលឡានបើកបាន។'],
+      ['Two-way', 'ផ្លូវទ្វេទិស បើកបានទាំងទៅ ទាំងមក។'],
+      ['One-way', 'ផ្លូវឯកទិស បើកបានតែម្ខាង។'],
+      ['Turn', 'ការបត់ពីផ្លូវមួយទៅផ្លូវមួយទៀត។ បៃតងគឺបត់បាន ក្រហមគឺហាម។'],
+      ['U-turn', 'បត់ត្រឡប់ក្រោយលើផ្លូវដដែល។'],
+      ['Speed limit', 'ល្បឿនកំណត់អតិបរមា តាមស្លាកសញ្ញា។'],
+      ['Elevation', 'កម្ពស់ផ្លូវ។ Ground គឺលើដី លេខ 1 គឺស្ពានមួយជាន់ លេខ -1 គឺក្រោមដី។'],
+      ['Lock', 'សោការពារផ្លូវ។ លេខ 1 ដល់ 6 ប្រាប់កម្រិតដែលអាចកែបាន។'],
+      ['Level, Rank', 'កម្រិតអ្នកកែ ពី 1 ដល់ 6។'],
+      ['Permalink', 'តំណទៅកន្លែងនេះលើផែនទី សម្រាប់ផ្ញើឱ្យអ្នកកែផ្សេង។'],
+      ['Street', 'ផ្លូវធម្មតាក្នុងភូមិ បុរី និងក្រុង។'],
+      ['Primary Street', 'ផ្លូវសំខាន់ក្នុងក្រុង ដែលឡានច្រើនឆ្លងកាត់។'],
+      ['Minor Highway', 'ផ្លូវធំបន្ទាប់បន្សំ ភ្ជាប់ទីក្រុង និងស្រុក។'],
+      ['Major Highway', 'ផ្លូវធំសំខាន់ ដូចជាផ្លូវជាតិ។'],
+      ['Freeway', 'ផ្លូវល្បឿនលឿន គ្មានភ្លើងស្តុប។'],
+      ['Ramp', 'ផ្លូវឡើង ឬចុះពីផ្លូវល្បឿនលឿន ឬស្ពានអាកាស។'],
+      ['Private Road', 'ផ្លូវឯកជន។ Waze មិននាំអ្នកដទៃឆ្លងកាត់ទេ។'],
+      ['Parking Lot Road', 'ផ្លូវក្នុងចំណតរថយន្ត។'],
+      ['Off-road', 'ផ្លូវលំ ពិបាកបើក។ Waze ចៀសវាងវា បើអាច។'],
+      ['Unpaved', 'ផ្លូវដី ឬក្រួស មិនទាន់ចាក់កៅស៊ូ ឬបេតុង។'],
+      ['Roundabout', 'រង្វង់មូល។'],
+      ['Junction box', 'ប្រអប់សម្រាប់ផ្លូវប្រសព្វស្មុគស្មាញ។ សម្រាប់អ្នកកែកម្រិតខ្ពស់។'],
+      ['Restriction', 'ការហាមតាមម៉ោង ឬតាមប្រភេទយានយន្ត។'],
+      ['Closure', 'ផ្លូវបិទបណ្ដោះអាសន្ន។'],
+      ['House number', 'លេខផ្ទះ។'],
+      ['Place', 'ទីកន្លែង ដូចជាហាង សាលា ឬចំណតរថយន្ត។'],
+      ['Speed camera', 'កាមេរ៉ាចាប់ល្បឿន។'],
+      ['GPS points', 'ចំណុចពណ៌ដែលបង្ហាញកន្លែងអ្នកបើកបរ Waze បានឆ្លងកាត់។'],
+      ['Satellite imagery', 'រូបថតពីផ្កាយរណប។ វាអាចចាស់ជាងផ្លូវពិត។'],
+      ['Update request (UR)', 'អ្នកបើកបររាយការណ៍ថា ផែនទីមានបញ្ហា។'],
+      ['Map problem (MP)', 'បញ្ហាដែលប្រព័ន្ធ Waze រកឃើញដោយខ្លួនឯង។'],
+      ['Edit suggestion', 'ការកែដែលរង់ចាំអ្នកកម្រិតខ្ពស់យល់ព្រម។'],
+      ['Area Manager (AM)', 'អ្នកកែដែលមើលខុសត្រូវតំបន់មួយ។'],
+      ['Tile build', 'ពេលដែល Waze ធ្វើបច្ចុប្បន្នភាពផែនទី។ ការកែបង្ហាញក្នុងកម្មវិធីទូរស័ព្ទ ក្រោយពេលនេះ។'],
+      ['Practice mode', 'កន្លែងហាត់កែ ដោយមិនប៉ះផែនទីពិត។'],
+      ['Wazeopedia', 'សៀវភៅណែនាំផ្លូវការរបស់សហគមន៍ Waze។'],
     ],
     keysTitle: 'គ្រាប់ចុចងាយៗ',
     keys: [
@@ -470,8 +1028,16 @@ const ROAD_CHECK_TEXT = {
       ['R', 'ប្ដូរទិសដៅផ្លូវ'],
       ['Ctrl + Z', 'ត្រឡប់ក្រោយ'],
       ['Ctrl + S', 'រក្សាទុក'],
+      ['E', 'បើក Address របស់ផ្លូវ'],
+      ['Ctrl + A', 'ជ្រើសរើសផ្លូវទាំងមូល'],
+      ['Shift + D', 'បង្ហាញផ្លូវគ្មានឈ្មោះ'],
+      ['Shift + G', 'បង្ហាញចំណុច GPS'],
+      ['Alt + P', 'ចម្លងតំណ Permalink'],
       ['Alt + K', 'បើក ឬបិទ ពិនិត្យផ្លូវ'],
+      ['Alt + J', 'បញ្ហាបន្ទាប់'],
+      ['Alt + Shift + J', 'បញ្ហាមុន'],
       ['Alt + N', 'ដាក់ None លើផ្លូវដែលបានជ្រើសរើស'],
+      ['Alt + C', 'កាត់ផ្លូវ'],
     ],
   },
 
@@ -479,13 +1045,39 @@ const ROAD_CHECK_TEXT = {
     name: 'Road Check',
     unofficial: 'Unofficial, not made by Waze',
     tabCheck: 'Problems',
-    tabGuide: 'Guide',
+    tabGuide: 'Learn',
     tabSettings: 'Settings',
     tabRoad: 'Edit',
     tabColors: 'Colors',
     tabReview: 'Review',
     fixStreet: 'Set None',
     fixTurns: 'Allow all turns',
+    fixLoop: 'Cut into 3 parts',
+    didLoop: 'the loop now has 3 parts',
+    cutTitle: 'Cut a road',
+    cutHint: 'Press the button, then click the road where you want the cut. No need to delete and draw again.',
+    cutStart: 'Cut a road on the map',
+    cutNow: 'Click the road where you want the cut. Press Esc to stop.',
+    cutStay: 'Keep cutting until I press Esc',
+    cutNear: 'Too close to the end of the road. Cut at least 5 m away from it.',
+    cutMiss: 'No road found at that place.',
+    didCut: 'the road is now 2 parts',
+    splitTitle: 'Split into two one-way roads',
+    splitHint: 'For one two-way road with a middle strip wider than 5 m.',
+    splitGap: 'Space between the two roads',
+    splitEnds: 'Ends',
+    endsJoin: 'Join at the junctions',
+    endsFree: 'Leave open',
+    splitGo: 'Split this road',
+    splitTwoWay: 'This road isn’t two-way.',
+    splitShort: 'This road is too short for that space.',
+    splitBusy: 'This road has house numbers, restrictions or closures. Split it by hand.',
+    splitLoad: 'Move or zoom out until this road and the roads joined to it are all loaded.',
+    splitLoop: 'A loop can’t be split this way.',
+    didSplit: 'split into two one-way roads. Check their position and the turns at both ends',
+    setupTitle: 'Quick setup',
+    copyList: 'Copy the list',
+    keyCut: 'Cut a road',
     undo: 'Undo',
     done: 'Changed: {what}. It isn’t saved yet.',
     undone: 'Change undone.',
@@ -497,7 +1089,6 @@ const ROAD_CHECK_TEXT = {
     cannotNone: 'This road already has its Street set.',
     roadPick: 'Select one road on the map to edit it.',
     roadOne: 'Select only one road. This script edits one road at a time.',
-    roadNow: 'Now',
     roadType: 'Road type',
     speed: 'Speed limit',
     surface: 'Surface',
@@ -514,8 +1105,9 @@ const ROAD_CHECK_TEXT = {
     remove: 'Remove',
     typeHint: 'For a narrow alley or a main road, ask a senior editor first.',
     colorsIntro: 'Color the roads on screen to see what is missing.',
-    colors: { off: 'Colors off', noName: 'No name', noSpeed: 'No speed limit', deadEnd: 'Dead end', unpaved: 'Unpaved' },
+    colors: { off: 'Colors off', problems: 'Roads with a problem', noName: 'No name', noKhmer: 'No Khmer name', noSpeed: 'No speed limit', deadEnd: 'Dead end', unpaved: 'Unpaved', locked: 'Locked above my level' },
     colorsCount: 'Roads on screen: {n}',
+    colorsKey: 'Orange is serious, blue is minor. The Problems tab has the details.',
     colorsMany: 'Too many roads. Zoom in.',
     colorsNote: 'None counts as no name too. A colored road isn’t always a mistake.',
     sentToday: 'Sent today',
@@ -563,6 +1155,115 @@ const ROAD_CHECK_TEXT = {
     clearRight: 'Show again what I marked as right ({n})',
     scriptsTab: 'Use the “Road Check” button above the map.',
     openPanel: 'Open the panel',
+    // Problems
+    allKinds: 'All kinds ({n})',
+    kindOf: '{title} ({n})',
+    filterLabel: 'Show only',
+    position: '{i} of {n}',
+    pressNext: 'Press Next to go one by one',
+    goBack: 'Previous',
+    edit: 'Edit this road',
+    street3d: 'Street View',
+    noPhoto: 'No Street View photo near here.',
+    askHelp: 'Copy a help request',
+    helpTitle: 'Please help with this road',
+    manyParts: 'This street has {n} parts on the map, so don’t rename only one. Select one part, press Ctrl + A to select the whole street, then change it in Address.',
+    copyName: 'Copy the full name',
+    startTitle: 'New to map editing?',
+    startWords: 'Learn one step at a time. The script ticks each one for you. Done: {n} of {m}.',
+    startGo: 'Open the first steps',
+    startHide: 'No thanks',
+    newsTitle: 'New in version 4',
+    news: 'Name roads in English and Khmer, go through problems one by one with Alt + J, check before you send, learn step by step, and look up editor words. Your old settings are still here.',
+    newsOk: 'Got it',
+    practiceOn: 'Practice mode: nothing here is saved, so try anything.',
+    // Edit
+    thisRoad: 'Selected road',
+    noName: 'No name',
+    levelNow: 'Level {n}',
+    lockedNote: 'This road is locked at level {n} and you are level {m}, so you can’t edit it yourself. Ask for it to be unlocked.',
+    copyUnlock: 'Copy an unlock request',
+    unlockPage: 'Where to ask',
+    nameTitle: 'Road name',
+    nameHint: 'English is the main name and Khmer is the alternate name. Write words in full. If you aren’t sure, don’t guess.',
+    nameEn: 'English name (main)',
+    nameKm: 'Khmer name (alternate)',
+    nameIdeas: 'You could use:',
+    nameNear: 'Joined roads:',
+    nameSplit: 'Move into two boxes',
+    nameApply: 'Name this road',
+    nameNeedEn: 'Enter the English name first. Khmer goes in as the alternate name.',
+    nameWrongEn: 'The English box has Khmer letters. Put them in the box below.',
+    nameWrongKm: 'The Khmer box has no Khmer letters yet.',
+    nameNoCity: 'No city found for this road. Fill in its Address in Waze first.',
+    didName: 'name is {name}',
+    lawHint: 'With no sign, Cambodian law sets 40 for cars in town and 80 outside town.',
+    // Before you save
+    beforeTitle: 'Before you save',
+    beforeNone: 'You have no unsaved edits yet.',
+    beforeEdits: 'Unsaved edits: {n}',
+    beforeHigh: 'Serious problems on roads you edited: {n}',
+    beforeHighNone: 'No serious problems on roads you edited',
+    beforeLow: 'Minor notes: {n}. Take a look',
+    beforeMetric: 'Speeds are shown in km/h',
+    beforeImperial: 'Speeds are still shown in mph',
+    beforeLeft: 'Suggestions left today: about {n}',
+    beforeReady: 'This looks ready. Look at the map once more, then save it yourself.',
+    look: 'Look',
+    noteTitle: 'Note for the reviewer',
+    noteHint: 'Reviewers approve sooner when they know how you know. Choose, copy, then paste it when Waze asks for the reason, after you press Send for review.',
+    noteSources: { sign: 'saw the sign', drive: 'I drive here', photo: 'satellite image', view: 'Street View', local: 'people who live here' },
+    noteNew: 'New roads: {n}',
+    noteChanged: 'Changed roads: {n}',
+    noteSource: 'Source: {list}',
+    noteEmpty: 'Edit a road first, and the note appears here.',
+    noteCopy: 'Copy the note',
+    waitingTitle: 'Suggestions waiting for review here',
+    // Learn
+    search: 'Search lessons and words',
+    searchNone: 'Nothing found. Try a shorter word, in Khmer or English.',
+    parts: { path: 'Start', lessons: 'Lessons', words: 'Words', local: 'Cambodia', keys: 'Keys' },
+    pathIntro: 'Take one step at a time. The script ticks a step when you do it. You can also tick it yourself.',
+    pathDone: 'Well done! You finished every step. Now help one more new editor.',
+    pathCount: '{n} of {m} steps',
+    path: {
+      units: ['Switch to km/h', 'Cambodia uses km/h. If the editor shows mph, a button to switch appears in the Problems tab.'],
+      practice: ['Try practice mode', 'Sign out of Waze, then press Try practice mode at the top right. If you see switch now, press it to load the map of Cambodia. Nothing is saved there, so you can’t break the real map.'],
+      show: ['Look at one problem on the map', 'In the Problems tab choose “All on screen”, then press Next. Read “Why?” to understand it.'],
+      select: ['Select a road', 'Click a road on the map, then open the Edit tab to see its name, type and lock level.'],
+      draw: ['Draw a road and join it', 'Press I. Click on an old road to start, click along the way, and double-click to finish. A round dot shows where they join.'],
+      name: ['Name a road, or set None', 'Select the road and use “Road name” in the Edit tab. If you don’t know the name, set None.'],
+      before: ['Check before you save', 'Open the Review tab and look at “Before you save”. Fix the serious problems first.'],
+      save: ['Save your first work', 'Sign in, fix one small road near your home that you know well, then press Save yourself.'],
+      hello: ['Say hello to the community', 'Open the Waze Cambodia forum and say hello. Senior editors there can help you and unlock roads.'],
+    },
+    openForum: 'Open the Cambodia forum',
+    workTitle: 'My work',
+    workToday: 'Today',
+    workWeek: '7 days',
+    workTotal: 'Total',
+    workStreak: 'Days in a row',
+    workNote: 'Roads you saved with this script on, in this browser. It isn’t Waze’s official edit count.',
+    workGoal: 'Next goal: {n} roads',
+    workNone: 'Save your first road and your numbers appear here.',
+    profile: 'My page on Waze',
+    localIntro: 'Signs always come first. These numbers are for when there is no sign.',
+    local: [
+      ['Speed with no sign', [['In town', '40 km/h'], ['Motorbikes and tricycles in town', '30 km/h'], ['Outside town', '80 km/h'], ['Outside town, divided road with 4 or more lanes', '90 km/h'], ['By a school', '30 km/h'], ['Phnom Penh to Sihanoukville expressway', '120 km/h']], 'Sub-decree on vehicle speeds, 2015, Article 5. The school and expressway numbers come from other public guidance. Always check the signs.'],
+      ['Lock levels people use', [['Street', 'Level 1'], ['Primary Street', 'Level 2 to 3'], ['Minor Highway', 'Level 4'], ['Major Highway, Freeway', 'Level 5']], 'From a Cambodia community discussion in 2019. Not an official rule.'],
+      ['Road names', [['Main name', 'Street 271'], ['Alternate name', 'ផ្លូវលេខ ២៧១'], ['Don’t write', 'St. 271 ផ្លូវ ២៧១']], 'From a Cambodian editor’s proposal on the Waze forum, October 2026. Not an official rule.'],
+      ['Editor levels', [['Level 1', '10 suggestions a day'], ['Level 2', '3,000 edits'], ['Level 3', '25,000 edits'], ['Level 4 and up', 'needs approval']], 'From Waze’s help pages.'],
+    ],
+    linksTitle: 'Where to ask and learn more',
+    links: { forum: 'Waze Cambodia forum', unlock: 'Ask to unlock a road', wiki: 'Waze map editing guides (English)', training: 'Wazer to Wazer: training (English)', script: 'Report a problem with this script' },
+    textSize: 'Text size',
+    sizes: { 1: 'Normal', 1.15: 'Large', 1.3: 'Very large' },
+    keyNext: 'Next problem',
+    keyBack: 'Previous problem',
+    stepDone: 'I did this',
+    workThanks: 'Roads saved: {n}. Thank you for helping the map of Cambodia!',
+    namePlace: 'Example: {name}',
+    newTab: 'opens in a new tab',
     findings: {
       gap: {
         title: 'Road isn’t joined',
@@ -604,19 +1305,128 @@ const ROAD_CHECK_TEXT = {
         detail: '{v} km/h doesn’t look like a number from a sign.',
         why: 'It may have been typed while the editor showed mph. Enter only the speed you see on a sign.',
       },
+      trap: {
+        title: 'One-way road with no way in or out',
+        detail: 'At this end cars can get in but not out, or can’t get in at all.',
+        why: 'Check the direction of this road and of the roads joined to it. If cars may drive both ways, make it two-way.',
+      },
+      direction: {
+        title: 'Direction isn’t set',
+        detail: 'This road doesn’t say which way cars go.',
+        why: 'Select the road and set it to two-way or one-way. Without a direction, Waze can’t use it.',
+      },
+      overlap: {
+        title: 'Two roads lie on each other',
+        detail: 'Two roads leave the same junction and cover each other.',
+        why: 'Someone may have drawn the same road twice. Keep the older one and fix the newer one, or drag them apart.',
+      },
+      bend: {
+        title: 'Road folds back on itself',
+        detail: 'The line turns back very sharply at this point.',
+        why: 'One point may be in the wrong place. Zoom in, then drag or remove it. If the road really bends like this, press “It’s right”.',
+      },
+      halfSpeed: {
+        title: 'Speed limit on one side only',
+        detail: 'This two-way road has a speed limit in one direction only.',
+        why: 'Look for the sign in the other direction and add the speed if you are sure of it.',
+      },
+      height: {
+        title: 'Unusual elevation',
+        detail: 'This road’s elevation is {v}.',
+        why: 'A normal road is Ground and a simple bridge is 1. A large number may be a slip.',
+      },
+      fast: {
+        title: 'Speed limit is very high',
+        detail: '{v} km/h is above Cambodian law for this type of road.',
+        why: 'The law allows 90 at most outside town, and 120 on an expressway. Check the sign again. If the sign really says so, press “It’s right”.',
+      },
+      nameMixed: {
+        title: 'Khmer and English in one name',
+        detail: 'Name now: {name}',
+        why: 'The voice guidance can read a mixed name wrongly. Put English as the main name and Khmer as the alternate name.',
+      },
+      nameKhmer: {
+        title: 'Main name is only in Khmer',
+        detail: 'Name now: {name}',
+        why: 'A proposal on the Waze Cambodia forum is English as the main name, so everyone can find it, and Khmer as the alternate name.',
+      },
+      nameShort: {
+        title: 'Street name is shortened',
+        detail: 'Write {name} in full: {full}.',
+        why: 'A proposal on the Waze Cambodia forum is to write full words, so the voice reads them well. For main roads, ask a senior editor first.',
+      },
+      name: {
+        title: 'Extra space or hidden character in the name',
+        detail: 'There is an extra space, or a character you can’t see, in {name}.',
+        why: 'Waze may treat it as a different street. Enter the name again under “Road name” and the script cleans it.',
+      },
+      node: {
+        title: 'Junction may not be needed',
+        detail: 'These two parts have the same details, and no other road joins here.',
+        why: 'They can be one road: select the junction and delete it. If you keep it for a reason, press “It’s right”.',
+      },
     },
-    guideIntro: 'A summary of Wazeopedia. For local rules, ask a senior editor.',
+    guideIntro: 'A summary of Wazeopedia and of what Cambodian editors discuss. Press a lesson to read it.',
     guide: [
-      ['Join roads', 'A road’s end has to sit on the other road. A round dot means they’re joined. Roads that only look like they touch may not be.'],
-      ['Street names', 'Every new road needs its Street set. If you don’t know the name, choose None. Don’t guess.'],
-      ['Turns', 'After joining roads, check the arrows at the junction. Press W to allow all, then block only the turns that aren’t allowed.'],
-      ['Keep it simple', 'You don’t need to follow every small bend. Don’t split a road in two if the middle strip is under 5 m wide.'],
-      ['Bridges', 'Roads that pass over each other need no junction. Give them different elevations.'],
-      ['Loops', 'A loop needs at least 3 parts, each at least 5 m long.'],
-      ['Keep old roads', 'Deleting a road loses its speed history. Where you can, fix the old road instead of drawing a new one.'],
-      ['Speed limits', 'Switch to km/h first. Use the speed on the sign, and check both directions.'],
-      ['Narrow alleys', 'I found no clear local rule on the road type for small alleys. Ask a senior editor before you change one.'],
-      ['Before you send', 'Level 1 editors can send 10 suggestions a day. Check first, then send.'],
+      ['Draw a new road', 'Draw only roads you know are real and that cars can use. Look first whether the road is already there.', ['Zoom in until you see the road clearly on the satellite image.', 'Press I, then click the old road where the new one starts.', 'Click along the middle of the road. Add a point only where it bends.', 'Double-click to finish, then set its name, type and direction.']],
+      ['Join roads', 'A road’s end has to sit on the other road. A round dot means they’re joined. Roads that only look like they touch may not be.', ['Select the road and drag its end onto the other road.', 'Let go when you see the round dot.', 'If a wall or canal separates them, leave them apart.']],
+      ['Street names', 'Every road needs its Street set. English is the main name and Khmer the alternate name. Never put both in one box.', ['Select the road and open “Road name” in the Edit tab.', 'Write words in full: Street 271, not St. 271.', 'If you don’t know the name, set None. Don’t guess.']],
+      ['Turns', 'A green arrow means drivers may turn. A red arrow means they may not. A wrong arrow sends drivers the wrong way.', ['After joining roads, click the junction to see its arrows.', 'Press W to allow all of them.', 'Block only the turns that a sign forbids or that really can’t be made.']],
+      ['Direction', 'A new road has to be set as two-way or one-way.', ['Select the road and press R to change its direction.', 'Compare the arrows on the road with the signs.', 'If you aren’t sure, look at Street View or ask someone who lives there.']],
+      ['Road types', 'The type tells Waze how important a road is. Most roads in a village or borey are Street.', ['Street: a normal road in a village or city.', 'Parking Lot Road: a road inside a car park.', 'Private Road: a road that not everyone may enter.', 'Narrow alleys and main roads: ask a senior editor before you change them.']],
+      ['Speed limits', 'Switch to km/h first. Use the speed on the sign, and check both directions.', ['See the sign yourself or in Street View. Check the date of the photo too.', 'Cut the road where the speed changes.', 'If there is no sign, read “Cambodia” and don’t guess.']],
+      ['Keep it simple', 'Fewer points make a clean road that is easy to fix. You don’t need to follow every small bend.', ['Remove a point you don’t need: hold the mouse over it and press D.', 'Don’t split a road in two if the middle strip is under 5 m wide.']],
+      ['Cut and split', 'Cut a road where its name, type or speed changes part way. Split it into two one-way roads only when a real strip divides it.', ['Press Alt + C, then click the road where you want the cut.', 'After a split, check the turns at both ends.']],
+      ['Bridges', 'Roads that pass over each other need no junction.', ['Select the road on the bridge and set Elevation to 1.', 'Leave the road below at Ground.']],
+      ['Loops and roundabouts', 'A loop needs at least 3 parts, each at least 5 m long.', ['For a real roundabout, press O and draw Waze’s own roundabout.', 'For a loop road in a borey, add junctions until it has 3 parts.']],
+      ['Keep old roads', 'Deleting a road loses its speed history. Where you can, fix the old road instead of drawing a new one.', ['Drag the old road to the right place.', 'Fix its name and direction.', 'Delete it only when no road is there in real life.']],
+      ['Locked roads', 'Main roads are locked to protect them from mistakes. If the lock is above your level, you can ask for it to be opened.', ['Select the road and see its lock level in the Edit tab.', 'Press “Copy an unlock request” and write your reason.', 'Paste it into the Waze Cambodia forum.']],
+      ['Before you send', 'Level 1 editors can send 10 suggestions a day, with up to 10 changes in each. Make each one good.', ['Open the Review tab and look at “Before you save”.', 'Fix the serious problems first.', 'Copy the note that tells the reviewer how you know.']],
+    ],
+    words: [
+      ['Segment', 'One piece of road, from one junction to the next.'],
+      ['Node, Junction', 'The round dot where roads join, or the end of a road.'],
+      ['Geometry point', 'A small point on the line that bends it along the real road.'],
+      ['Address', 'The country, city and street name.'],
+      ['Street name', 'The road’s main name, shown on the map.'],
+      ['Alternate name', 'A second name for the road. The Khmer name goes here.'],
+      ['None', 'Says that the road has no name, or that nobody knows it.'],
+      ['Direction', 'Which way cars may drive.'],
+      ['Two-way', 'Cars may drive both ways.'],
+      ['One-way', 'Cars may drive one way only.'],
+      ['Turn', 'Going from one road onto another. Green is allowed, red is not.'],
+      ['U-turn', 'Turning back on the same road.'],
+      ['Speed limit', 'The highest speed allowed, from the sign.'],
+      ['Elevation', 'The height of a road. Ground is normal, 1 is a bridge, -1 is a tunnel.'],
+      ['Lock', 'Protects a road. The number, 1 to 6, is the level needed to edit it.'],
+      ['Level, Rank', 'An editor’s level, from 1 to 6.'],
+      ['Permalink', 'A link to this place on the map, to share with other editors.'],
+      ['Street', 'A normal road in a village, borey or city.'],
+      ['Primary Street', 'An important city road that many cars use.'],
+      ['Minor Highway', 'A smaller main road between towns and districts.'],
+      ['Major Highway', 'A main road, such as a national road.'],
+      ['Freeway', 'A fast road with no traffic lights.'],
+      ['Ramp', 'A road on or off a freeway or flyover.'],
+      ['Private Road', 'A private road. Waze doesn’t send other drivers through it.'],
+      ['Parking Lot Road', 'A road inside a car park.'],
+      ['Off-road', 'A rough track that is hard to drive. Waze avoids it where it can.'],
+      ['Unpaved', 'Dirt or gravel, with no asphalt or concrete.'],
+      ['Roundabout', 'A circle that cars drive around.'],
+      ['Junction box', 'A box for a complicated junction. For senior editors.'],
+      ['Restriction', 'A ban at certain hours or for certain vehicles.'],
+      ['Closure', 'A road that is closed for a while.'],
+      ['House number', 'The number of a house.'],
+      ['Place', 'A shop, school, car park or other spot.'],
+      ['Speed camera', 'A camera that catches speeding cars.'],
+      ['GPS points', 'Colored dots that show where Waze drivers have driven.'],
+      ['Satellite imagery', 'Photos from space. They can be older than the real road.'],
+      ['Update request (UR)', 'A driver’s report that something on the map is wrong.'],
+      ['Map problem (MP)', 'A problem that Waze’s own system found.'],
+      ['Edit suggestion', 'An edit that waits for a senior editor to approve it.'],
+      ['Area Manager (AM)', 'An editor who looks after one area.'],
+      ['Tile build', 'When Waze refreshes the map. Your edits show in the phone app after it.'],
+      ['Practice mode', 'A place to try editing without touching the real map.'],
+      ['Wazeopedia', 'The Waze community’s official guide.'],
     ],
     keysTitle: 'Handy keys',
     keys: [
@@ -627,8 +1437,16 @@ const ROAD_CHECK_TEXT = {
       ['R', 'Change the road’s direction'],
       ['Ctrl + Z', 'Undo'],
       ['Ctrl + S', 'Save'],
+      ['E', 'Edit the road’s Address'],
+      ['Ctrl + A', 'Select the whole street'],
+      ['Shift + D', 'Show roads with no name'],
+      ['Shift + G', 'Show GPS points'],
+      ['Alt + P', 'Copy a permalink'],
       ['Alt + K', 'Open or close Road Check'],
+      ['Alt + J', 'Next problem'],
+      ['Alt + Shift + J', 'Previous problem'],
       ['Alt + N', 'Set None on the selected road'],
+      ['Alt + C', 'Cut a road'],
     ],
   },
 };
@@ -645,10 +1463,25 @@ function startRoadCheck() {
   const MAX_SHOWN = 60;
   const COLOR_LAYER = 'Road Check colors';
   const MAX_COLORED = 1500;
-  const COLORS = { noName: '#8e24aa', noSpeed: '#d81b60', deadEnd: '#00838f', unpaved: '#8d5524' };
+  const CUT_LAYER = 'Road Check cut';
+  const GAPS = [5, 6, 8, 10, 12, 15, 20, 25, 30];
+  const COLORS = { high: '#e8710a', low: '#0a66c2', noName: '#8e24aa', noKhmer: '#3949ab', noSpeed: '#d81b60', deadEnd: '#00838f', unpaved: '#8d5524', locked: '#c62828' };
   const ROAD_TYPES = [1, 2, 22, 17, 20, 8]; // streets only: bigger roads need a senior editor
   const SPEEDS = [20, 30, 40, 50, 60, 70, 80, 90, 100];
-  const ALL_CHECKS = ['gap', 'isolated', 'turns', 'cross', 'street', 'loop', 'short', 'speed'];
+  const ALL_CHECKS = RoadCheckCore.ORDER;
+  const COLOR_MODES = ['off', 'problems', 'noName', 'noKhmer', 'noSpeed', 'deadEnd', 'unpaved', 'locked'];
+  const NEWS = 4; // raise this when a version has news to show
+  const SIZES = [1, 1.15, 1.3];
+  const STEPS = Object.keys(ROAD_CHECK_TEXT.en.path);
+  const GOALS = [1, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000];
+  // Opened only when someone presses them
+  const LINKS = {
+    forum: 'https://www.waze.com/discuss/c/editors/cambodia/4161',
+    unlock: 'https://www.waze.com/discuss/c/editors/cambodia/unlock-requests/4162',
+    wiki: 'https://www.waze.com/discuss/c/wazeopedia/communityhub-wazeopedia/map-editing-guides/5261',
+    training: 'https://sites.google.com/view/wazertowazer/home',
+    script: 'https://github.com/im4tta/wazehelper/issues',
+  };
   const log = (...args) => console.info('[Road Check]', ...args);
 
   const saved = (() => {
@@ -658,17 +1491,27 @@ function startRoadCheck() {
       return {};
     }
   })();
+  const plain = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {});
   const settings = {
     lang: saved.lang === 'en' ? 'en' : 'km',
     scope: saved.scope === 'all' ? 'all' : 'mine',
     gap: [5, 10, 15, 20, 30].includes(saved.gap) ? saved.gap : 15,
     rings: saved.rings !== false,
+    color: COLOR_MODES.includes(saved.color) ? saved.color : 'problems',
+    space: GAPS.includes(saved.space) ? saved.space : 10,
+    joinEnds: saved.joinEnds !== false,
+    stay: saved.stay === true,
     off: Array.isArray(saved.off) ? saved.off.filter((c) => ALL_CHECKS.includes(c)) : [],
     right: Array.isArray(saved.right) ? saved.right.slice(-500) : [],
     presets: Array.isArray(saved.presets) ? saved.presets.slice(0, 6) : [],
     seen: Array.isArray(saved.seen) ? saved.seen.slice(-300) : [],
     sent: saved.sent && typeof saved.sent === 'object' && Array.isArray(saved.sent.ids) ? saved.sent : { day: '', user: '', ids: [] },
     pos: saved.pos && Number.isFinite(saved.pos.x) && Number.isFinite(saved.pos.y) ? saved.pos : null,
+    size: SIZES.includes(saved.size) ? saved.size : 1,
+    path: Object.fromEntries(STEPS.filter((x) => plain(saved.path)[x] === true).map((x) => [x, true])),
+    startHide: saved.startHide === true,
+    news: Object.keys(saved).length ? Number(saved.news) || 0 : NEWS, // a new user has no old version to compare with
+    work: { days: Object.fromEntries(Object.entries(plain(plain(saved.work).days)).filter(([, n]) => Number.isFinite(n) && n > 0).sort().slice(-60)), total: Math.max(0, Number(plain(saved.work).total) || 0) },
   };
   const persist = () => {
     try {
@@ -678,17 +1521,17 @@ function startRoadCheck() {
     }
   };
 
-  const state = { sdk: null, findings: [], open: false, tab: 'check', why: null, active: null, imperial: false, status: 'wait', layer: false, color: 'off', colorLayer: false, colorCount: 0, selected: [], road: null, draft: {}, types: [], reviews: [], user: null, toast: null };
-  const edited = new Set();
+  const state = { sdk: null, findings: [], open: false, tab: 'check', why: null, active: null, imperial: false, status: 'wait', layer: false, cutLayer: false, cutting: false, segments: [], colorLayer: false, colorCount: 0, selected: [], road: null, draft: {}, types: [], reviews: [], user: null, toast: null,
+    all: [], own: [], kind: '', at: 0, practice: false, unsaved: null, pending: 0, address: null, form: null, near: [], sources: new Set(), part: 'path', query: '', lesson: null, step: null, profile: null };
+  const edited = new Set(); // roads this person edited, and the roads joined to a junction they edited
+  const touched = new Set(); // only the roads this person edited
 
-  const t = (key, vars = {}) => {
-    let text = ROAD_CHECK_TEXT[settings.lang][key];
-    for (const [k, v] of Object.entries(vars)) text = text.replace(`{${k}}`, v);
-    return text;
-  };
-  const fText = (f, part) => {
+  const words = () => ROAD_CHECK_TEXT[settings.lang];
+  const fill = (text, vars) => String(text).replace(/\{(\w+)\}/g, (all, key) => (key in vars ? String(vars[key]) : all));
+  const t = (key, vars = {}) => fill(words()[key] ?? ROAD_CHECK_TEXT.en[key] ?? key, vars);
+  const fText = (f, part, lang = settings.lang) => {
     const metres = f.metres == null ? '' : f.metres < 1 ? '1' : String(Math.round(f.metres));
-    return ROAD_CHECK_TEXT[settings.lang].findings[f.type][part].replace('{d}', metres).replace('{v}', f.value ?? '');
+    return fill(ROAD_CHECK_TEXT[lang].findings[f.type][part], { d: metres, v: f.value ?? '', name: RoadCheckCore.tidyName(f.name), full: RoadCheckCore.writeInFull(f.name) });
   };
 
   let toastTimer = null;
@@ -705,24 +1548,29 @@ function startRoadCheck() {
     for (const [key, value] of Object.entries(props)) {
       if (key === 'class') node.className = value;
       else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
-      else if (key === 'value') node.value = value;
+      else if (key === 'value') node.value = value; // set again after the options are in, for a select
       else if (value === true) node.setAttribute(key, '');
       else if (value !== false && value != null) node.setAttribute(key, value);
     }
-    for (const child of children.flat(Infinity)) if (child != null && child !== false) node.append(child);
+    for (const child of children.flat(Infinity)) if (child != null && child !== false && child !== '') node.append(child);
+    if (tag === 'select' && 'value' in props) node.value = props.value;
     return node;
   }
+
+  /** A link that opens in a new tab, and only when someone presses it. */
+  const link = (href, label, onclick) => el('a', { href, target: '_blank', rel: 'noopener noreferrer', title: t('newTab'), onclick: onclick || (() => {}) }, label);
+  const button = (label, onclick, props = {}) => el('button', { type: 'button', ...props, class: `btn ${props.class || ''}`.trim(), onclick }, label);
 
   const CSS = `
     :host { all: initial; }
     * { box-sizing: border-box; }
     .root { position: fixed; z-index: 9000; width: max-content; color: #1f2933; font: 14px/1.6 "Noto Sans Khmer", "Kantumruy Pro", "Khmer OS Siemreap", "Khmer OS", "Leelawadee UI", "Khmer UI", "Segoe UI", Roboto, sans-serif; }
     button { font: inherit; color: inherit; cursor: pointer; }
-    button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #0a66c2; outline-offset: 2px; }
+    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid #0a66c2; outline-offset: 2px; }
     .pill { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border: 1px solid #d5dbe1; border-radius: 20px; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.18); font-weight: 600; }
     .dot { min-width: 24px; height: 24px; padding: 0 7px; border-radius: 12px; background: #e6f4ea; color: #1b6e35; font-size: 13px; line-height: 24px; text-align: center; }
     .dot.bad { background: #ffe3c2; color: #7a3d00; }
-    .panel { width: 384px; max-width: calc(100vw - 24px); max-height: min(620px, calc(100vh - 150px)); display: flex; flex-direction: column; border: 1px solid #d5dbe1; border-radius: 12px; background: #fff; box-shadow: 0 6px 24px rgba(0,0,0,.22); overflow: hidden; }
+    .panel { width: 384px; max-width: calc((100vw - 24px) / var(--size, 1)); max-height: min(660px, calc(var(--room, 100vh) / var(--size, 1))); zoom: var(--size, 1); display: flex; flex-direction: column; border: 1px solid #d5dbe1; border-radius: 12px; background: #fff; box-shadow: 0 6px 24px rgba(0,0,0,.22); overflow: hidden; }
     header { display: flex; align-items: center; gap: 8px; padding: 10px 10px 8px 14px; cursor: move; user-select: none; touch-action: none; }
     h1 { flex: 1; margin: 0; font-size: 17px; line-height: 1.5; font-weight: 700; }
     .lang { display: flex; border: 1px solid #c5ced6; border-radius: 16px; overflow: hidden; }
@@ -775,8 +1623,10 @@ function startRoadCheck() {
     .field { margin: 0 0 12px; }
     .field > span { display: block; margin-bottom: 4px; font-weight: 600; font-size: 13.5px; }
     .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-    .chips button { min-height: 32px; min-width: 40px; padding: 2px 10px; border: 1px solid #c5ced6; border-radius: 16px; background: #fff; font-size: 13px; }
+    .chips button { min-height: 32px; min-width: 40px; padding: 2px 9px; border: 1px solid #c5ced6; border-radius: 16px; background: #fff; font-size: 13px; }
     .chips button[aria-pressed="true"] { border-color: #0a66c2; background: #e8f1fb; font-weight: 600; }
+    .tool { margin: 0 0 12px; padding: 0 0 12px; border-bottom: 1px solid #e3e8ec; }
+    .tool h3 { margin-top: 0; }
     .now { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: #f3f6f8; font-size: 13px; }
     .wide { width: 100%; min-height: 38px; margin-top: 2px; }
     .row2 { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
@@ -788,6 +1638,40 @@ function startRoadCheck() {
     .meter { height: 8px; margin: 4px 0; border-radius: 4px; background: #e3e8ec; overflow: hidden; }
     .meter i { display: block; height: 100%; background: #0a66c2; }
     .meter i.full { background: #e8710a; }
+    a { color: #0a5aad; }
+    input[type="text"], input[type="search"] { width: 100%; height: 36px; padding: 0 10px; border: 1px solid #c5ced6; border-radius: 8px; background: #fff; color: inherit; font: inherit; }
+    .flow { position: sticky; top: -12px; z-index: 1; display: flex; align-items: center; gap: 6px; margin: 0 -14px 8px; padding: 8px 14px; background: #fff; border-bottom: 1px solid #e3e8ec; }
+    .flow span { flex: 1; font-size: 13px; }
+    .pickone { width: 100%; margin-bottom: 8px; }
+    .now b { display: block; font-size: 14.5px; }
+    .fieldtext { display: block; padding: 0; margin: 0 0 10px; }
+    .fieldtext > span { display: block; margin-bottom: 4px; font-weight: 600; font-size: 13.5px; }
+    .warnline { margin: 0 0 8px; color: #8a3b00; font-size: 13px; }
+    .list2 { margin: 0 0 10px; padding: 0; list-style: none; }
+    .list2 li { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 3px 0; border-bottom: 1px solid #eef1f4; }
+    .list2 li > span { flex: 1; }
+    .mark { flex: none; width: 22px; height: 22px; border-radius: 11px; background: #e6f4ea; color: #1b6e35; font-weight: 700; line-height: 22px; text-align: center; }
+    .mark.bad { background: #ffe3c2; color: #7a3d00; }
+    .fold { margin-bottom: 6px; border: 1px solid #dde3e8; border-radius: 8px; }
+    .fold > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 12px; border: 0; border-radius: 8px; background: transparent; text-align: left; font-weight: 600; }
+    .fold > button:hover { background: #f3f6f8; }
+    .fold > div { padding: 0 12px 10px; }
+    .fold p { margin: 0 0 8px; }
+    .fold ol { margin: 0; padding-left: 22px; }
+    .fold li { margin-bottom: 4px; }
+    .fold .mark.todo { background: #eef1f4; color: #52606d; }
+    .tabs2 { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+    .tabs2 button { min-height: 32px; padding: 2px 11px; border: 1px solid #c5ced6; border-radius: 16px; background: #fff; font-size: 13px; }
+    .tabs2 button[aria-pressed="true"] { border-color: #0a66c2; background: #e8f1fb; font-weight: 600; }
+    .words dt { font-weight: 600; margin-top: 8px; }
+    .words { display: block; }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 6px 0; }
+    .stats div { padding: 8px 4px; border-radius: 8px; background: #f3f6f8; text-align: center; font-size: 12px; line-height: 1.4; }
+    .stats b { display: block; font-size: 18px; line-height: 1.5; }
+    .facts { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .facts td { padding: 5px 0; border-bottom: 1px solid #eef1f4; vertical-align: top; }
+    .facts td:last-child { padding-left: 10px; font-weight: 600; text-align: right; white-space: nowrap; }
+    .quote { margin: 0 0 8px; padding: 8px 10px; border-radius: 6px; background: #f3f6f8; white-space: pre-wrap; font-size: 13px; }
     .tag { display: inline-block; margin-left: 6px; padding: 0 8px; border-radius: 10px; background: #e8f1fb; color: #0a4f96; font-size: 12px; font-weight: 400; }
   `;
 
@@ -800,9 +1684,13 @@ function startRoadCheck() {
     const width = root.offsetWidth || 180;
     const pos = settings.pos || { x: window.innerWidth - width - 84, y: 108 };
     const x = Math.max(8, Math.min(pos.x, window.innerWidth - width - 8));
-    const y = Math.max(8, Math.min(pos.y, window.innerHeight - 60));
+    // An open panel needs some height, so a low button moves up while the panel is open
+    const least = state.open ? Math.min(420, window.innerHeight - 16) : 52;
+    const y = Math.max(8, Math.min(pos.y, window.innerHeight - least - 8));
     root.style.left = `${x}px`;
     root.style.top = `${y}px`;
+    root.style.setProperty('--room', `${window.innerHeight - y - 8}px`);
+    root.style.setProperty('--size', String(settings.size));
   }
 
   function startDrag(event) {
@@ -836,10 +1724,66 @@ function startRoadCheck() {
     return el('div', { class: 'lang', role: 'group', 'aria-label': 'ភាសា / Language' }, make('km', 'ខ្មែរ', 'ភាសាខ្មែរ'), make('en', 'EN', 'English'));
   }
 
+  /* ---- keep the keyboard's place when the panel is drawn again ---- */
+  const nameOf = (node) => `${node.tagName}|${node.dataset.k || node.getAttribute('aria-label') || node.textContent}`;
+  const FOCUSABLE = 'button, input, select, a';
+  function rememberFocus() {
+    const node = shadow.activeElement;
+    if (!node) return null;
+    const name = nameOf(node);
+    const index = [...root.querySelectorAll(FOCUSABLE)].filter((x) => nameOf(x) === name).indexOf(node);
+    const typed = node.tagName === 'INPUT' && /text|search/.test(node.type) ? [node.selectionStart, node.selectionEnd] : null;
+    return { name, index, typed };
+  }
+  function restoreFocus(was) {
+    if (!was) return;
+    const same = [...root.querySelectorAll(FOCUSABLE)].filter((x) => nameOf(x) === was.name);
+    const node = same[Math.min(was.index, same.length - 1)] || root.querySelector('main');
+    node?.focus({ preventScroll: true });
+    if (was.typed && node?.setSelectionRange) node.setSelectionRange(...was.typed);
+  }
+
+  /** Words typed in the panel must not work the editor's one-letter keys, such as W for all turns. */
+  function guardKeys(event) {
+    const [at] = event.composedPath();
+    if (!at || !root.contains(at)) return;
+    const typing = at.tagName === 'SELECT' || (at.tagName === 'INPUT' && /text|search/.test(at.type));
+    const own = (at.matches?.('button, a, input') && /^(Enter| |Tab)$/.test(event.key)) || (at.getAttribute?.('role') === 'tab' && /^(Arrow(Left|Right)|Home|End)$/.test(event.key));
+    if (typing && event.altKey && !event.ctrlKey && /^Key[KJ]$/.test(event.code || '')) return; // open, next problem
+    if (typing || own) event.stopImmediatePropagation();
+    if (event.type !== 'keydown') return;
+    if (typing && event.key === 'Escape') at.blur();
+    if (typing && event.key === 'Enter' && !event.isComposing && at.dataset.k?.startsWith('name-')) root.querySelector('[data-k="name-go"]')?.click();
+    if (at.getAttribute?.('role') === 'tab' && own && !/^(Enter| |Tab)$/.test(event.key)) {
+      event.preventDefault();
+      const tabs = [...root.querySelectorAll('nav [role="tab"]')];
+      const i = tabs.indexOf(at);
+      const next = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[event.key];
+      const go = tabs[(next + tabs.length) % tabs.length];
+      go.click();
+      root.querySelector(`nav [data-k="${go.dataset.k}"]`)?.focus();
+    }
+  }
+
+  let composing = false;
+  root.addEventListener('compositionstart', () => { composing = true; });
+  root.addEventListener('compositionend', () => { composing = false; });
+
+  function openTab(id) {
+    state.open = true;
+    state.tab = id;
+    if (id === 'review' && state.pending) tick('before');
+    render();
+  }
+
   let shownTab = null;
   function render() {
-    const scroll = shownTab === state.tab ? root.querySelector('main')?.scrollTop || 0 : 0;
-    shownTab = state.tab;
+    if (composing) return void setTimeout(render, 400); // someone is in the middle of a letter
+    const main = root.querySelector('main');
+    const where = `${state.tab}${state.part}`;
+    const scroll = shownTab === where ? main?.scrollTop || 0 : 0;
+    const focus = rememberFocus();
+    shownTab = where;
     root.replaceChildren();
     root.lang = settings.lang;
     const n = state.findings.length;
@@ -847,66 +1791,121 @@ function startRoadCheck() {
       root.append(
         el(
           'button',
-          { class: 'pill', type: 'button', title: `${t('open')} ${t('name')}`, onclick: () => { state.open = true; render(); schedule(0); } },
+          { class: 'pill', type: 'button', 'data-k': 'pill', title: `${t('open')} ${t('name')} (Alt + K)`, onclick: () => { state.open = true; render(); schedule(0); } },
           t('name'),
           el('span', { class: `dot ${n ? 'bad' : ''}` }, state.status === 'paused' ? '!' : state.status === 'ok' ? (n ? String(n) : '✓') : '…'),
         ),
       );
       place();
+      if (focus) root.querySelector('.pill').focus({ preventScroll: true });
       return;
     }
     const tab = (id, label) =>
-      el('button', { type: 'button', role: 'tab', 'aria-selected': String(state.tab === id), onclick: () => { state.tab = id; render(); } }, label);
-    const body = el('main', { role: 'tabpanel' });
-    if (state.tab === 'guide') renderGuide(body);
-    else if (state.tab === 'road') renderRoad(body);
-    else if (state.tab === 'colors') renderColors(body);
-    else if (state.tab === 'review') renderReview(body);
-    else if (state.tab === 'settings') renderSettings(body);
-    else renderCheck(body);
+      el('button', { type: 'button', role: 'tab', 'data-k': `tab-${id}`, tabindex: state.tab === id || (state.tab === 'settings' && id === 'check') ? 0 : -1, 'aria-selected': String(state.tab === id), onclick: () => openTab(id) }, label);
+    const body = el('main', { role: 'tabpanel', tabindex: -1 });
+    const pages = { guide: renderGuide, road: renderRoad, colors: renderColors, review: renderReview, settings: renderSettings, check: renderCheck };
+    pages[state.tab](body);
     root.append(
       el(
         'section',
         { class: 'panel', role: 'dialog', 'aria-label': t('name') },
-        el('header', { onpointerdown: startDrag }, el('h1', {}, t('name')), langSwitch(), el('button', { class: 'x', type: 'button', title: t('tabSettings'), 'aria-label': t('tabSettings'), 'aria-pressed': String(state.tab === 'settings'), onclick: () => { state.tab = state.tab === 'settings' ? 'check' : 'settings'; render(); } }, '⚙'), el('button', { class: 'x', type: 'button', title: t('close'), 'aria-label': t('close'), onclick: () => { state.open = false; render(); } }, '×')),
+        el('header', { onpointerdown: startDrag }, el('h1', {}, t('name')), langSwitch(), el('button', { class: 'x', type: 'button', title: t('tabSettings'), 'aria-label': t('tabSettings'), 'aria-pressed': String(state.tab === 'settings'), onclick: () => openTab(state.tab === 'settings' ? 'check' : 'settings') }, '⚙'), el('button', { class: 'x', type: 'button', title: t('close'), 'aria-label': t('close'), onclick: () => { state.open = false; render(); } }, '×')),
         el('nav', { role: 'tablist' }, tab('check', t('tabCheck')), tab('road', t('tabRoad')), tab('colors', t('tabColors')), tab('review', t('tabReview')), tab('guide', t('tabGuide'))),
         body,
         state.toast && el('div', { class: 'toast', role: 'status' }, el('span', {}, state.toast.message), state.toast.canUndo && el('button', { type: 'button', onclick: undoLast }, t('undo'))),
         el('footer', {}, t('footer')),
       ),
     );
-    body.scrollTop = scroll;
     place();
+    body.scrollTop = scroll;
+    if (focus) restoreFocus(focus);
   }
+
+  /* ---- Problems tab ---- */
+  const inKind = () => (state.kind ? state.findings.filter((f) => f.type === state.kind) : state.findings);
 
   function renderCheck(body) {
     const scope = (id, label) =>
-      el('button', { type: 'button', 'aria-pressed': String(settings.scope === id), onclick: () => { settings.scope = id; persist(); render(); schedule(0); } }, label);
+      el('button', { type: 'button', 'aria-pressed': String(settings.scope === id), onclick: () => { settings.scope = id; state.kind = ''; persist(); render(); schedule(0); } }, label);
+    const done = STEPS.filter((x) => settings.path[x]).length;
+    if (settings.news < NEWS) {
+      body.append(el('div', { class: 'note' }, el('strong', {}, t('newsTitle')), el('div', {}, t('news')), button(t('newsOk'), () => { settings.news = NEWS; persist(); render(); }, { class: 'main' })));
+    } else if (!settings.startHide && done < STEPS.length && (state.user?.rank ?? 0) <= 1) {
+      body.append(
+        el('div', { class: 'note' }, el('strong', {}, t('startTitle')), el('div', {}, t('startWords', { n: done, m: STEPS.length })),
+          el('div', { class: 'btns', style: 'align-items:end' }, button(t('startGo'), () => { state.part = 'path'; openTab('guide'); }, { class: 'main' }), button(t('startHide'), () => { settings.startHide = true; persist(); render(); }))),
+      );
+    }
+    if (state.practice) body.append(el('div', { class: 'note' }, t('practiceOn')));
     body.append(el('div', { class: 'seg' }, scope('mine', t('scopeMine')), scope('all', t('scopeAll'))));
 
     if (state.imperial) {
-      body.append(el('div', { class: 'note warn' }, t('mph'), el('button', { class: 'btn main', type: 'button', onclick: toMetric }, t('toMetric'))));
+      body.append(el('div', { class: 'note warn' }, t('mph'), button(t('toMetric'), toMetric, { class: 'main' })));
     }
     if (state.status === 'paused') {
       body.append(el('div', { class: 'note warn', role: 'status' }, t('paused')));
       return;
     }
-    const n = state.findings.length;
+    const total = state.findings.length;
     body.append(
-      el('div', { class: 'bar' }, el('strong', { role: 'status' }, n ? t('count', { n }) : ''), el('button', { class: 'link', type: 'button', onclick: () => schedule(0) }, t('recheck'))),
+      el('div', { class: 'bar' }, el('strong', { role: 'status' }, total ? t('count', { n: total }) : ''), el('button', { class: 'link', type: 'button', onclick: () => schedule(0) }, t('recheck'))),
     );
-    if (!n) {
+    if (!total) {
       const text = state.status === 'zoom' ? t('zoom') : settings.scope === 'mine' && !edited.size ? t('noEdits') : t('none');
-      body.append(el('div', { class: 'note' }, text));
+      body.append(el('div', { class: 'note' }, text, state.pending ? button(t('beforeTitle'), () => openTab('review'), { class: 'main' }) : ''));
       return;
     }
-    for (const f of state.findings.slice(0, MAX_SHOWN)) body.append(card(f));
-    if (n > MAX_SHOWN) body.append(el('p', { class: 'small' }, t('more', { n: MAX_SHOWN })));
+    const kinds = ALL_CHECKS.map((type) => [type, state.findings.filter((f) => f.type === type).length]).filter(([, count]) => count);
+    if (kinds.length > 1 || state.kind) {
+      body.append(
+        el('select', { class: 'pickone', 'aria-label': t('filterLabel'), 'data-k': 'kind', value: state.kind, onchange: (e) => { state.kind = e.target.value; state.at = 0; state.active = null; render(); draw(); } },
+          el('option', { value: '' }, t('allKinds', { n: total })), kinds.map(([type, count]) => el('option', { value: type }, t('kindOf', { title: words().findings[type].title, n: count })))),
+      );
+    }
+    const list = inKind();
+    const n = list.length;
+    const i = list.findIndex((f) => f.key === state.active);
+    body.append(
+      el('div', { class: 'flow' }, el('span', { role: 'status' }, i < 0 ? t('pressNext') : t('position', { i: i + 1, n })),
+        button(t('goBack'), () => step(-1), { title: 'Alt + Shift + J', 'data-k': 'flow-back' }), button(t('goNext'), () => step(1), { class: 'main', title: 'Alt + J', 'data-k': 'flow-next' })),
+    );
+    // Long lists come in pages, and the page with the current problem is the one that shows
+    const from = Math.floor(Math.max(0, i) / MAX_SHOWN) * MAX_SHOWN;
+    for (const f of list.slice(from, from + MAX_SHOWN)) body.append(card(f));
+    if (n > MAX_SHOWN && !from) body.append(el('p', { class: 'small' }, t('more', { n: MAX_SHOWN })));
+    const listButton = button(t('copyList'), () => copyText(list.slice(from, from + MAX_SHOWN).map((f, k) => `${from + k + 1}. ${fText(f, 'title')}: ${fText(f, 'detail')}\n${linkFor(f)}`).join('\n\n'), listButton, 'copyList'), { class: 'wide' });
+    body.append(listButton);
   }
 
+  /** Goes to the next or the previous problem, from the list or with Alt + J. */
+  function step(by) {
+    const list = inKind();
+    if (!list.length) return void openTab('check');
+    let i = list.findIndex((f) => f.key === state.active);
+    // A problem that is fixed leaves the list, and the next one takes its place
+    if (i < 0) i = state.active == null ? (by > 0 ? 0 : list.length - 1) : by > 0 ? state.at : state.at - 1;
+    else i += by;
+    i = (i + list.length) % list.length;
+    state.at = i;
+    state.open = true;
+    state.tab = 'check';
+    showOnMap(list[i]);
+  }
+
+  function toCard() {
+    const main = root.querySelector('main');
+    const active = main?.querySelector('.card.active');
+    if (active) main.scrollTop = Math.max(0, active.offsetTop - main.offsetTop - 60);
+  }
+
+  const NAMES = ['name', 'nameMixed', 'nameKhmer', 'nameShort'];
   function card(f) {
     const openWhy = state.why === f.key;
-    const copyButton = el('button', { class: 'btn', type: 'button', onclick: () => copyLink(f, copyButton) }, t('copy'));
+    const named = NAMES.includes(f.type);
+    const many = named && f.parts > 1;
+    const copyButton = button(t('copy'), () => copyLink(f, copyButton), { 'data-k': `copy-${f.key}` });
+    const helpButton = button(t('askHelp'), () => copyText(helpText(f), helpButton, 'askHelp'), { 'data-k': `help-${f.key}` });
+    const nameButton = button(t('copyName'), () => copyText(RoadCheckCore.writeInFull(f.name), nameButton, 'copyName'), { class: 'fix' });
     return el(
       'article',
       { class: `card ${f.high ? 'high' : ''} ${state.active === f.key ? 'active' : ''}` },
@@ -914,26 +1913,164 @@ function startRoadCheck() {
       el('p', {}, fText(f, 'detail')),
       f.waiting && el('p', { class: 'small' }, t('waiting')),
       openWhy && el('p', { class: 'why' }, fText(f, 'why')),
+      openWhy && many && el('p', { class: 'why' }, t('manyParts', { n: f.parts })),
       el(
         'div',
         { class: 'btns' },
-        el('button', { class: 'btn main', type: 'button', onclick: () => showOnMap(f) }, t('show')),
-        f.type === 'street' && el('button', { class: 'btn fix', type: 'button', onclick: () => fixStreet(f.ids[0]) }, t('fixStreet')),
-        f.type === 'turns' && el('button', { class: 'btn fix', type: 'button', onclick: () => fixTurns(f.nodeId) }, t('fixTurns')),
-        el('button', { class: 'btn', type: 'button', 'aria-expanded': String(openWhy), onclick: () => { state.why = openWhy ? null : f.key; render(); } }, openWhy ? t('hideWhy') : t('why')),
-        el('button', { class: 'btn', type: 'button', onclick: () => markRight(f) }, t('right')),
-        copyButton,
+        button(t('show'), () => { state.at = Math.max(0, inKind().indexOf(f)); showOnMap(f); }, { class: 'main', 'data-k': `show-${f.key}` }),
+        f.type === 'street' && button(t('fixStreet'), () => fixStreet(f.ids[0]), { class: 'fix' }),
+        f.type === 'loop' && button(t('fixLoop'), () => fixLoop(f.ids), { class: 'fix' }),
+        f.type === 'turns' && button(t('fixTurns'), () => fixTurns(f.nodeId), { class: 'fix' }),
+        many && (f.type === 'nameShort' || f.type === 'name') && nameButton,
+        button(t('edit'), () => editRoad(f), { class: named && !many ? 'fix' : '', 'data-k': `edit-${f.key}` }),
+        button(openWhy ? t('hideWhy') : t('why'), () => { state.why = openWhy ? null : f.key; render(); }, { 'aria-expanded': String(openWhy), 'data-k': `why-${f.key}` }),
+        button(t('right'), () => markRight(f)),
+        openWhy && [button(t('street3d'), () => streetView(f)), copyButton, helpButton],
       ),
     );
   }
 
+  /** Both languages, because a senior editor who can help may not read Khmer. */
+  const helpText = (f) =>
+    ['km', 'en'].map((lang) => `${ROAD_CHECK_TEXT[lang].helpTitle}\n${fText(f, 'title', lang)}: ${fText(f, 'detail', lang)}`).join('\n\n') + `\n\n${linkFor(f)}`;
+
+  async function streetView(f) {
+    try {
+      await state.sdk.StreetView.open({ lonLat: { lon: f.lon, lat: f.lat } });
+    } catch (error) {
+      log('no Street View here', error);
+      toast(t('noPhoto'));
+    }
+  }
+
+  /** Selects the first road of a problem and opens the Edit tab. Changes nothing. */
+  async function editRoad(f) {
+    showOnMap(f);
+    await quietly(() => state.sdk.Editing.setSelection({ selection: { ids: [f.ids[0]], objectType: 'segment' } }), null);
+    await readSelection();
+    if (NAMES.includes(f.type) && state.form) {
+      const { en, km } = RoadCheckCore.splitName(f.name);
+      state.form.en = RoadCheckCore.writeInFull(en) || RoadCheckCore.englishFor(km);
+      if (km) state.form.km = km;
+      else state.form.km ||= RoadCheckCore.khmerFor(en);
+    }
+    openTab('road');
+  }
+
+  /* ---- Learn tab ---- */
+  function tick(id) {
+    if (settings.path[id]) return;
+    settings.path[id] = true;
+    if (state.step === id) state.step = null;
+    persist();
+  }
+
+  const fold = (key, isOpen, title, onclick, inside, mark) =>
+    el('div', { class: 'fold' }, el('button', { type: 'button', 'data-k': key, 'aria-expanded': String(isOpen), onclick }, mark, el('span', {}, title)), isOpen && el('div', {}, inside));
+
+  const lesson = ([title, idea, steps], i, isOpen) =>
+    fold(`lesson-${i}`, isOpen, title, () => { state.lesson = isOpen ? null : i; render(); }, [el('p', {}, idea), el('ol', {}, steps.map((x) => el('li', {}, x)))]);
+  const keyList = (keys) => el('dl', {}, keys.map(([key, meaning]) => [el('dt', {}, el('kbd', {}, key)), el('dd', {}, meaning)]));
+  const wordList = (list) => el('dl', { class: 'words' }, list.map(([word, meaning]) => [el('dt', { lang: 'en' }, word), el('dd', {}, meaning)]));
+  const factTable = ([title, rows, source]) => [el('h3', {}, title), el('table', { class: 'facts' }, el('tbody', {}, rows.map(([a, b]) => el('tr', {}, el('td', {}, a), el('td', {}, b))))), el('p', { class: 'small', style: 'margin:4px 0 12px' }, source)];
+
+  const LEARN = {
+    path(box) {
+      const text = words();
+      const done = STEPS.filter((x) => settings.path[x]).length;
+      const openStep = state.step === null ? STEPS.find((x) => !settings.path[x]) : state.step;
+      box.append(
+        el('div', { class: 'bar', style: 'margin:0' }, el('strong', { role: 'status' }, t('pathCount', { n: done, m: STEPS.length }))),
+        el('div', { class: 'meter' }, el('i', { style: `width:${(done / STEPS.length) * 100}%` })),
+        el('p', { class: 'small', style: 'margin:6px 0 10px' }, done === STEPS.length ? t('pathDone') : t('pathIntro')),
+      );
+      STEPS.forEach((id, i) => {
+        const [title, how] = text.path[id];
+        const ok = settings.path[id] === true;
+        const isOpen = openStep === id;
+        const inside = [
+          el('p', {}, how),
+          id === 'hello' && el('p', {}, link(LINKS.forum, t('openForum'), () => { tick('hello'); setTimeout(render, 0); })),
+          el('label', {}, el('input', { type: 'checkbox', 'data-k': `did-${id}`, checked: ok, onchange: (e) => { if (e.target.checked) tick(id); else { delete settings.path[id]; persist(); } render(); } }), el('span', {}, t('stepDone'))),
+        ];
+        box.append(fold(`step-${id}`, isOpen, title, () => { state.step = isOpen ? '' : id; render(); }, inside, el('span', { class: `mark ${ok ? '' : 'todo'}` }, ok ? '✓' : String(i + 1))));
+      });
+      renderWork(box);
+    },
+    lessons(box) {
+      box.append(el('p', { class: 'small', style: 'margin:0 0 10px' }, t('guideIntro')), ...words().guide.map((x, i) => lesson(x, i, state.lesson === i)));
+    },
+    words(box) {
+      box.append(wordList(words().words));
+    },
+    local(box) {
+      box.append(el('p', { class: 'small', style: 'margin:0 0 4px' }, t('localIntro')), ...words().local.flatMap(factTable), el('h3', {}, t('linksTitle')), el('ul', { class: 'list2' }, Object.entries(LINKS).map(([id, href]) => el('li', {}, link(href, words().links[id], id === 'forum' ? () => tick('hello') : null)))));
+    },
+    keys(box) {
+      box.append(el('h3', { style: 'margin-top:0' }, t('keysTitle')), keyList(words().keys));
+    },
+  };
+
+  /** One search over lessons, words, keys and Cambodian rules. It looks in both languages. */
+  function found(query) {
+    const flat = (x) => (Array.isArray(x) ? x.map(flat).join(' ') : String(x));
+    const wanted = RoadCheckCore.tidyName(query).toLowerCase().split(' ').filter(Boolean);
+    const search = (part) => words()[part].map((x, i) => [x, i]).filter(([, i]) => {
+      const text = ['km', 'en'].map((lang) => flat(ROAD_CHECK_TEXT[lang][part][i] || '')).join(' ').toLowerCase();
+      return wanted.every((w) => text.includes(w));
+    });
+    return { words: search('words'), guide: search('guide'), local: search('local'), keys: search('keys') };
+  }
+
+  function fillLearn(box) {
+    box.replaceChildren();
+    if (!state.query.trim()) return void LEARN[state.part](box);
+    const hit = found(state.query);
+    if (!Object.values(hit).some((x) => x.length)) box.append(el('div', { class: 'note', role: 'status' }, t('searchNone')));
+    if (hit.words.length) box.append(wordList(hit.words.map(([x]) => x)), el('div', { style: 'height:10px' }));
+    box.append(...hit.guide.map(([x, i]) => lesson(x, i, state.lesson === i || hit.guide.length === 1)), ...hit.local.flatMap(([x]) => factTable(x)));
+    if (hit.keys.length) box.append(keyList(hit.keys.map(([x]) => x)));
+  }
+
   function renderGuide(body) {
-    const text = ROAD_CHECK_TEXT[settings.lang];
-    const box = el('div', { class: 'guide' }, el('p', { class: 'small' }, text.guideIntro));
-    for (const [title, words] of text.guide) box.append(el('h2', {}, title), el('p', {}, words));
-    box.append(el('h2', {}, text.keysTitle));
-    box.append(el('dl', {}, text.keys.map(([key, words]) => [el('dt', {}, el('kbd', {}, key)), el('dd', {}, words)])));
-    body.append(box);
+    const box = el('div', { class: 'learn' });
+    const parts = el('div', { class: 'tabs2', role: 'group', 'aria-label': t('tabGuide') }, Object.keys(LEARN).map((id) => el('button', { type: 'button', 'data-k': `part-${id}`, 'aria-pressed': String(state.part === id), onclick: () => { state.part = id; state.query = ''; render(); } }, words().parts[id])));
+    parts.hidden = !!state.query.trim();
+    body.append(
+      el('input', { type: 'search', 'data-k': 'search', 'aria-label': t('search'), placeholder: t('search'), value: state.query, oninput: (e) => { state.query = e.target.value; parts.hidden = !!state.query.trim(); fillLearn(box); } }),
+      parts,
+      box,
+    );
+    if (parts.hidden) box.style.marginTop = '10px';
+    fillLearn(box);
+  }
+
+  /* ---- My work: counts kept in this browser only ---- */
+  function renderWork(box) {
+    const { today: day, week, streak } = RoadCheckCore.workOf(settings.work.days);
+    const { total } = settings.work;
+    box.append(el('h3', { style: 'margin-top:16px' }, t('workTitle')));
+    if (!total) box.append(el('p', { class: 'small', style: 'margin:0' }, t('workNone')));
+    else {
+      const stat = (label, value) => el('div', {}, el('b', {}, String(value)), label);
+      const goal = GOALS.find((x) => x > total);
+      box.append(el('div', { class: 'stats' }, stat(t('workToday'), day), stat(t('workWeek'), week), stat(t('workStreak'), streak), stat(t('workTotal'), total)));
+      if (goal) box.append(el('div', { class: 'meter' }, el('i', { style: `width:${Math.round((total / goal) * 100)}%` })), el('p', { class: 'small', style: 'margin:0' }, t('workGoal', { n: goal })));
+      box.append(el('p', { class: 'small', style: 'margin:4px 0' }, t('workNote')));
+    }
+    if (state.profile) box.append(el('p', { style: 'margin:6px 0 0' }, link(state.profile, t('profile'))));
+  }
+
+  function countSaved() {
+    const n = Math.min(touched.size, state.pending || touched.size);
+    touched.clear();
+    if (!n || state.practice) return;
+    const day = RoadCheckCore.dayKey(new Date());
+    settings.work.days[day] = (settings.work.days[day] || 0) + n;
+    settings.work.total += n;
+    tick('save');
+    persist();
+    toast(t('workThanks', { n }));
   }
 
   function renderSettings(body) {
@@ -944,6 +2081,7 @@ function startRoadCheck() {
       [5, 10, 15, 20, 30].map((m) => el('option', { value: m, selected: settings.gap === m }, t('metres', { n: m }))),
     );
     body.append(
+      el('label', { class: 'row' }, el('span', {}, t('textSize')), el('select', { 'data-k': 'size', value: String(settings.size), onchange: (e) => { settings.size = Number(e.target.value); persist(); render(); } }, SIZES.map((x) => el('option', { value: String(x) }, words().sizes[x])))),
       el('label', { class: 'row' }, el('span', {}, t('setGap')), select),
       toggle(settings.rings, t('setRings'), (e) => { settings.rings = e.target.checked; persist(); draw(); }),
       el('h3', {}, t('setChecks')),
@@ -974,24 +2112,149 @@ function startRoadCheck() {
 
   function renderRoad(body) {
     const road = state.selected.length === 1 ? state.road : null;
-    if (!road) {
-      body.append(el('div', { class: 'note' }, state.selected.length > 1 ? t('roadOne') : t('roadPick')));
-    } else {
-      const speeds = road.fwdSpeedLimit === road.revSpeedLimit || road.isAtoB ? speedText(road.fwdSpeedLimit) : road.isBtoA ? speedText(road.revSpeedLimit) : `${speedText(road.fwdSpeedLimit)} / ${speedText(road.revSpeedLimit)}`;
-      body.append(el('p', { class: 'now' }, `${t('roadNow')}: ${typeName(road.roadType)} · ${speeds} · ${road.flagAttributes?.unpaved ? t('unpaved') : t('paved')}`));
-      if (road.primaryStreetId == null) {
-        body.append(el('div', { class: 'note warn' }, ROAD_CHECK_TEXT[settings.lang].findings.street.detail, el('button', { class: 'btn fix', type: 'button', onclick: () => fixStreet(road.id) }, t('fixStreet'))));
-      }
+    if (!road) body.append(el('div', { class: 'note' }, state.selected.length > 1 ? t('roadOne') : t('roadPick')));
+    else {
+      renderNow(body, road);
+      renderName(body, road);
     }
+    renderSetup(body, road);
+    renderCut(body, road);
+  }
+
+  function renderNow(body, road) {
+    const speeds = road.fwdSpeedLimit === road.revSpeedLimit || road.isAtoB ? speedText(road.fwdSpeedLimit) : road.isBtoA ? speedText(road.revSpeedLimit) : `${speedText(road.fwdSpeedLimit)} / ${speedText(road.revSpeedLimit)}`;
+    const lock = RoadCheckCore.lockOf(road);
+    const rank = state.user?.rank;
+    const names = [state.address?.main, ...(state.address?.alts || []).map((x) => x.name)].filter(Boolean);
+    body.append(
+      el('div', { class: 'now' }, el('span', { class: 'small' }, t('thisRoad')), el('b', {}, names.join(' · ') || t('noName')),
+        [state.address?.city, typeName(road.roadType), speeds, road.flagAttributes?.unpaved ? t('unpaved') : t('paved'), t('levelNow', { n: lock + 1 })].filter(Boolean).join(' · ')),
+    );
+    if (road.primaryStreetId == null) {
+      body.append(el('div', { class: 'note warn' }, words().findings.street.detail, button(t('fixStreet'), () => fixStreet(road.id), { class: 'fix' })));
+    }
+    if (rank != null && lock > rank) {
+      const copyButton = button(t('copyUnlock'), () => copyText(unlockText(road), copyButton, 'copyUnlock'), { class: 'main', 'data-k': 'unlock' });
+      body.append(el('div', { class: 'note warn' }, t('lockedNote', { n: lock + 1, m: rank + 1 }), copyButton, el('div', { style: 'margin-top:8px' }, link(LINKS.unlock, t('unlockPage')))));
+    }
+  }
+
+  /** In the shape that the forum for Cambodia asks for: place, lock level, reason, permalink. */
+  function unlockText(road) {
+    const middle = RoadCheckCore.pointAlong(road.geometry.coordinates, 0.5);
+    return [
+      'Unlock request / សុំបើកសោផ្លូវ',
+      `Location: ${[state.address?.main, state.address?.city, 'Cambodia'].filter(Boolean).join(', ')}`,
+      `Lock level: ${RoadCheckCore.lockOf(road) + 1} (my level: ${(state.user?.rank ?? 0) + 1})`,
+      'Reason / ហេតុផល: ',
+      `Permalink: ${linkFor({ ids: [road.id], lon: middle[0], lat: middle[1] })}`,
+    ].join('\n');
+  }
+
+  /* ---- names: English as the main name, Khmer as the alternate name ---- */
+  function renderName(body, road) {
+    const { form } = state;
+    if (!form) return;
+    const live = el('div'); // drawn again on each letter, while the boxes stay as they are
+    const box = (key, label, example) =>
+      el('label', { class: 'fieldtext' }, el('span', {}, label), el('input', { type: 'text', lang: key, 'data-k': `name-${key}`, autocomplete: 'off', spellcheck: 'false', placeholder: t('namePlace', { name: example }), value: form[key], oninput: (e) => { form[key] = e.target.value; hints(); } }));
+    const idea = (key, value, label) => value && value !== RoadCheckCore.tidyName(form[key]) && button(label || value, () => { form[key] = value; render(); }, { lang: key });
+    function hints() {
+      const en = RoadCheckCore.tidyName(form.en);
+      const km = RoadCheckCore.tidyName(form.km);
+      const enKind = RoadCheckCore.scriptOf(en);
+      const kmKind = RoadCheckCore.scriptOf(km);
+      const parts = state.all.filter((x) => road.primaryStreetId != null && x.primaryStreetId === road.primaryStreetId).length;
+      const full = RoadCheckCore.writeInFull(en);
+      const both = enKind === 'both' ? RoadCheckCore.splitName(en) : null;
+      const ideas = [
+        !both && enKind !== 'km' && full !== en && idea('en', full),
+        !en && idea('en', RoadCheckCore.englishFor(km)),
+        enKind !== 'km' && (!km || kmKind !== 'km' || /^ផ្លូវ(ជាតិ)?(លេខ)?\s*[0-9០-៩]/.test(km)) && idea('km', RoadCheckCore.khmerFor(en)),
+      ].filter(Boolean);
+      const near = state.near.filter((x) => x.en !== en || (x.km && x.km !== km)).slice(0, 4);
+      live.replaceChildren(
+        ...[
+          (enKind === 'km' || both) && el('p', { class: 'warnline', role: 'status' }, t('nameWrongEn')),
+          both && button(t('nameSplit'), () => { form.en = both.en; form.km = both.km || km; render(); }, { class: 'fix', style: 'margin-bottom:8px' }),
+          enKind === 'km' && !km && button(t('nameSplit'), () => { form.km = en; form.en = RoadCheckCore.englishFor(en); render(); }, { class: 'fix', style: 'margin-bottom:8px' }),
+          km && kmKind !== 'km' && kmKind !== 'both' && el('p', { class: 'warnline', role: 'status' }, t('nameWrongKm')),
+          ideas.length && el('div', { class: 'field' }, el('span', {}, t('nameIdeas')), el('div', { class: 'btns' }, ideas)),
+          near.length && el('div', { class: 'field' }, el('span', {}, t('nameNear')), el('div', { class: 'btns' }, near.map((x) => button([x.en, x.km].filter(Boolean).join(' · '), () => { form.en = x.en; form.km = x.km || form.km; render(); })))),
+          parts > 1 && state.address?.main && en !== state.address.main && el('p', { class: 'warnline' }, t('manyParts', { n: parts })),
+        ].filter(Boolean),
+      );
+    }
+    hints();
+    body.append(
+      el('section', { class: 'tool' }, el('h3', {}, t('nameTitle')), el('p', { class: 'small', style: 'margin:0 0 6px' }, t('nameHint')),
+        box('en', t('nameEn'), 'Street 271'), box('km', t('nameKm'), 'ផ្លូវលេខ ២៧១'), live,
+        button(t('nameApply'), () => nameRoad(road.id), { class: 'main wide', 'data-k': 'name-go' })),
+    );
+  }
+
+  /** Puts the two names on one road. Other alternate names stay. */
+  function nameRoad(segmentId) {
+    const en = RoadCheckCore.tidyName(state.form.en);
+    const km = RoadCheckCore.tidyName(state.form.km);
+    const { oldKm } = state.form;
+    return change('', async () => {
+      if (!en && !km) throw new Error('chooseFirst');
+      if (/km|both/.test(RoadCheckCore.scriptOf(en))) throw new Error('nameWrongEn');
+      if (km && !/km|both/.test(RoadCheckCore.scriptOf(km))) throw new Error('nameWrongKm');
+      if (!en) throw new Error('nameNeedEn');
+      await mayEdit(segmentId);
+      const { DataModel: dm } = state.sdk;
+      const road = await dm.Segments.getById({ segmentId });
+      const city = await cityFor(segmentId);
+      if (!city) throw new Error('nameNoCity');
+      const streetId = async (streetName) => ((await quietly(() => dm.Streets.getStreet({ cityId: city.id, streetName }), null)) || (await dm.Streets.addStreet({ cityId: city.id, streetName }))).id;
+      const before = road.alternateStreetIds || [];
+      const main = await streetId(en);
+      const alts = before.filter((id) => id !== main && !(km && id === oldKm));
+      if (km) {
+        const id = await streetId(km);
+        if (!alts.includes(id)) alts.push(id);
+      }
+      if (main === road.primaryStreetId && alts.length === before.length && alts.every((id) => before.includes(id))) throw new Error('same');
+      await dm.Segments.updateAddress({ segmentId, addressData: { primaryStreetId: main, alternateStreetIds: alts } });
+      // Look again: a name that did not arrive, or one that went missing, takes the whole change back
+      const now = await dm.Segments.getById({ segmentId });
+      if (now.primaryStreetId !== main || !alts.every((id) => (now.alternateStreetIds || []).includes(id))) throw new Error('the names did not stay');
+      tick('name');
+      return t('didName', { name: [en, km].filter(Boolean).join(' · ') });
+    });
+  }
+
+  function renderCut(body, road) {
+    const pickOne = (key, value, label) =>
+      el('button', { type: 'button', 'aria-pressed': String(settings[key] === value), onclick: () => { settings[key] = value; persist(); render(); } }, label);
+    body.append(
+      el('section', { class: 'tool', style: 'margin-top:16px' },
+        el('h3', {}, t('cutTitle')),
+        el('p', { class: 'small', style: 'margin:0 0 6px' }, t('cutHint')),
+        state.cutting ? el('div', { class: 'note warn', role: 'status', style: 'margin:0' }, t('cutNow')) : button(t('cutStart'), startCutting, { class: 'main wide' }),
+        el('label', {}, el('input', { type: 'checkbox', 'data-k': 'stay', checked: settings.stay, onchange: (e) => { settings.stay = e.target.checked; persist(); } }), el('span', {}, t('cutStay')))),
+      el('section', { class: 'tool', style: 'border:0;margin:0;padding:0' },
+        el('h3', {}, t('splitTitle')),
+        el('p', { class: 'small', style: 'margin:0 0 6px' }, t('splitHint')),
+        el('div', { class: 'field', role: 'group', 'aria-label': t('splitGap') }, el('span', {}, t('splitGap')), el('div', { class: 'chips' }, GAPS.map((m) => pickOne('space', m, t('metres', { n: m }))))),
+        el('div', { class: 'field', role: 'group', 'aria-label': t('splitEnds') }, el('span', {}, t('splitEnds')), el('div', { class: 'chips' }, pickOne('joinEnds', true, t('endsJoin')), pickOne('joinEnds', false, t('endsFree')))),
+        button(t('splitGo'), () => splitRoad(road.id), { class: 'main wide', disabled: !road })),
+    );
+  }
+
+  function renderSetup(body, road) {
+    body.append(el('h3', {}, t('setupTitle')));
     if (settings.presets.length) {
-      body.append(el('h3', {}, t('presets')), el('p', { class: 'small', style: 'margin:0' }, t('presetsHint')));
+      body.append(el('p', { class: 'small', style: 'margin:0' }, `${t('presets')}. ${t('presetsHint')}`));
       settings.presets.forEach((d, i) =>
         body.append(
           el(
             'div',
             { class: 'row2' },
-            el('button', { class: 'btn', type: 'button', disabled: !road, onclick: () => applyDraft(d) }, draftLabel(d)),
-            el('button', { class: 'btn', type: 'button', 'aria-label': `${t('remove')}: ${draftLabel(d)}`, onclick: () => { settings.presets.splice(i, 1); persist(); render(); } }, t('remove')),
+            button(draftLabel(d), () => applyDraft(d), { disabled: !road }),
+            button(t('remove'), () => { settings.presets.splice(i, 1); persist(); render(); }, { 'aria-label': `${t('remove')}: ${draftLabel(d)}` }),
           ),
         ),
       );
@@ -999,14 +2262,14 @@ function startRoadCheck() {
     }
     const d = state.draft;
     const chip = (key, value, label) =>
-      el('button', { type: 'button', 'aria-pressed': String((d[key] ?? null) === value), onclick: () => { d[key] = value; render(); } }, label);
+      el('button', { type: 'button', 'data-k': `chip-${key}-${value}`, 'aria-pressed': String((d[key] ?? null) === value), onclick: () => { d[key] = value; render(); } }, label);
     const field = (label, hint, ...chips) => el('div', { class: 'field', role: 'group', 'aria-label': label }, el('span', {}, label), el('div', { class: 'chips' }, ...chips), hint && el('p', { class: 'small', style: 'margin:4px 0 0' }, hint));
     body.append(
       field(t('roadType'), t('typeHint'), chip('type', null, t('keep')), ...ROAD_TYPES.filter((id) => state.types.some((x) => x.id === id)).map((id) => chip('type', id, typeName(id)))),
-      field(`${t('speed')} (km/h)`, t('speedHint'), chip('speed', null, t('keep')), ...SPEEDS.map((v) => chip('speed', v, String(v))), chip('speed', 'none', t('noSpeed'))),
+      field(`${t('speed')} (km/h)`, `${t('speedHint')} ${t('lawHint')}`, chip('speed', null, t('keep')), ...SPEEDS.map((v) => chip('speed', v, String(v))), chip('speed', 'none', t('noSpeed'))),
       field(t('surface'), null, chip('unpaved', null, t('keep')), chip('unpaved', true, t('unpaved')), chip('unpaved', false, t('paved'))),
-      el('button', { class: 'btn main wide', type: 'button', disabled: !road, onclick: () => applyDraft(d) }, t('apply')),
-      el('button', { class: 'btn wide', type: 'button', style: 'margin-top:6px', onclick: savePreset }, t('savePreset')),
+      button(t('apply'), () => applyDraft(d), { class: 'main wide', disabled: !road }),
+      button(t('savePreset'), savePreset, { class: 'wide', style: 'margin-top:6px' }),
     );
   }
 
@@ -1025,16 +2288,17 @@ function startRoadCheck() {
   function renderColors(body) {
     const names = ROAD_CHECK_TEXT[settings.lang].colors;
     const option = (mode) =>
-      el('button', { type: 'button', 'aria-pressed': String(state.color === mode), onclick: () => { state.color = mode; render(); schedule(0); } }, mode !== 'off' && el('span', { class: 'swatch', style: `background:${COLORS[mode]}` }), names[mode]);
-    body.append(el('p', { class: 'small', style: 'margin:0 0 10px' }, t('colorsIntro')), el('div', { class: 'list' }, ['off', 'noName', 'noSpeed', 'deadEnd', 'unpaved'].map(option)));
-    if (state.color !== 'off') {
-      body.append(el('div', { class: 'note', role: 'status' }, state.colorCount > MAX_COLORED ? t('colorsMany') : t('colorsCount', { n: state.colorCount })), state.color === 'noName' && el('p', { class: 'small' }, t('colorsNote')) || '');
+      el('button', { type: 'button', 'aria-pressed': String(settings.color === mode), onclick: () => { settings.color = mode; persist(); render(); schedule(0); } }, mode !== 'off' && el('span', { class: 'swatch', style: `background:${COLORS[mode === 'problems' ? 'high' : mode]}` }), names[mode]);
+    body.append(el('p', { class: 'small', style: 'margin:0 0 10px' }, t('colorsIntro')), el('div', { class: 'list' }, COLOR_MODES.map(option)));
+    if (settings.color !== 'off') {
+      body.append(el('div', { class: 'note', role: 'status' }, state.colorCount > MAX_COLORED ? t('colorsMany') : t('colorsCount', { n: state.colorCount })), settings.color === 'noName' && el('p', { class: 'small' }, t('colorsNote')) || '', settings.color === 'problems' && el('p', { class: 'small' }, t('colorsKey')) || '');
     }
   }
 
   async function drawColors(data, extent) {
     const { sdk } = state;
-    if (state.color === 'off' && !state.colorLayer) return;
+    state.colorCount = 0;
+    if (settings.color === 'off' && !state.colorLayer) return;
     try {
       if (!state.colorLayer) {
         await sdk.Map.addLayer({
@@ -1047,12 +2311,13 @@ function startRoadCheck() {
         state.colorLayer = true;
       }
       await sdk.Map.removeAllFeaturesFromLayer({ layerName: COLOR_LAYER });
-      if (state.color === 'off') return;
+      if (settings.color === 'off') return;
       const inView = (s) => s.geometry.coordinates.some(([x, y]) => x >= extent[0] && x <= extent[2] && y >= extent[1] && y <= extent[3]);
-      const roads = RoadCheckCore.pick(state.color, data).filter(inView);
+      const problems = settings.color === 'problems';
+      const roads = (problems ? data.segments.filter((s) => data.marks.has(s.id)) : RoadCheckCore.pick(settings.color, data)).filter(inView);
       state.colorCount = roads.length;
       if (roads.length && roads.length <= MAX_COLORED) {
-        await sdk.Map.addFeaturesToLayer({ layerName: COLOR_LAYER, features: roads.map((s) => ({ type: 'Feature', id: `c-${s.id}`, geometry: s.geometry, properties: { mode: state.color } })) });
+        await sdk.Map.addFeaturesToLayer({ layerName: COLOR_LAYER, features: roads.map((s) => ({ type: 'Feature', id: `c-${s.id}`, geometry: s.geometry, properties: { mode: problems ? data.marks.get(s.id) : settings.color } })) });
       }
     } catch (error) {
       log('could not color the roads', error);
@@ -1078,12 +2343,61 @@ function startRoadCheck() {
     }
   }
 
+  const sentCount = () => (state.user && settings.sent.user === state.user.userName && settings.sent.day === today().toDateString() ? settings.sent.ids.length : 0);
+
+  /** One last look at your own edits. Saving stays with the person. */
+  function renderBefore(body) {
+    body.append(el('h3', { style: 'margin-top:0' }, t('beforeTitle')));
+    if (!state.pending) {
+      body.append(el('div', { class: 'note' }, t('beforeNone')));
+      return;
+    }
+    const high = state.own.filter((f) => f.high).length;
+    const low = state.own.length - high;
+    const left = state.user?.rank === 0 ? Math.max(0, 10 - sentCount()) : null;
+    const look = () => { settings.scope = 'mine'; state.kind = ''; state.active = null; persist(); openTab('check'); schedule(0); };
+    const line = (ok, text, action) => el('li', {}, el('span', { class: `mark ${ok ? '' : 'bad'}`, style: 'flex:none' }, ok ? '✓' : '!'), el('span', {}, text), action);
+    body.append(
+      el('ul', { class: 'list2' },
+        line(true, t('beforeEdits', { n: state.pending })),
+        line(!high, high ? t('beforeHigh', { n: high }) : t('beforeHighNone'), high > 0 && button(t('look'), look, { class: 'main' })),
+        low > 0 && line(true, t('beforeLow', { n: low }), !high && button(t('look'), look)),
+        line(!state.imperial, state.imperial ? t('beforeImperial') : t('beforeMetric'), state.imperial && button(t('toMetric'), toMetric)),
+        left != null && line(left > 0, t('beforeLeft', { n: left }))),
+      !high && !state.imperial && left !== 0 ? el('p', { class: 'small' }, t('beforeReady')) : '',
+    );
+    renderNote(body);
+  }
+
+  function noteText() {
+    const made = [...touched].filter((id) => id < 0).length;
+    const changed = touched.size - made;
+    return ['en', 'km'].map((lang) => {
+      const text = ROAD_CHECK_TEXT[lang];
+      const list = [...state.sources].map((x) => text.noteSources[x]).join(', ');
+      return [made && fill(text.noteNew, { n: made }), changed && fill(text.noteChanged, { n: changed }), list && fill(text.noteSource, { list })].filter(Boolean).join(lang === 'km' ? '។ ' : '. ');
+    }).join('\n');
+  }
+
+  function renderNote(body) {
+    body.append(el('h3', {}, t('noteTitle')));
+    if (!touched.size) {
+      body.append(el('p', { class: 'small', style: 'margin:0 0 14px' }, t('noteEmpty')));
+      return;
+    }
+    const chip = (id) => el('button', { type: 'button', 'data-k': `source-${id}`, 'aria-pressed': String(state.sources.has(id)), onclick: () => { if (!state.sources.delete(id)) state.sources.add(id); render(); } }, words().noteSources[id]);
+    const copyButton = button(t('noteCopy'), () => copyText(noteText(), copyButton, 'noteCopy'), { class: 'main', 'data-k': 'note' });
+    body.append(el('p', { class: 'small', style: 'margin:0 0 6px' }, t('noteHint')), el('div', { class: 'chips', style: 'margin-bottom:8px' }, Object.keys(words().noteSources).map(chip)), el('p', { class: 'quote' }, noteText()), copyButton, el('div', { style: 'height:14px' }));
+  }
+
   function renderReview(body) {
+    renderBefore(body);
+    body.append(el('h3', { style: 'margin-top:14px;padding-top:12px;border-top:1px solid #e3e8ec' }, t('waitingTitle')));
     if (state.user) {
-      const n = settings.sent.user === state.user.userName && settings.sent.day === today().toDateString() ? settings.sent.ids.length : 0;
+      const n = sentCount();
       const limited = state.user.rank === 0; // the editor counts Level 1 as 0
       body.append(
-        el('div', { class: 'bar', style: 'margin:0' }, el('strong', {}, t('sentToday')), el('strong', {}, limited ? t('sentOf', { n }) : String(n))),
+        el('div', { class: 'bar', style: 'margin:0' }, el('span', {}, t('sentToday')), el('strong', {}, limited ? t('sentOf', { n }) : String(n))),
         limited && el('div', { class: 'meter' }, el('i', { class: n >= 10 ? 'full' : '', style: `width:${Math.min(100, n * 10)}%` })) || '',
         el('p', { class: 'small', style: 'margin:0 0 12px' }, t('sentNote')),
       );
@@ -1154,17 +2468,29 @@ function startRoadCheck() {
   async function change(what, action) {
     if (changing) return;
     changing = true;
+    state.before = await quietly(() => state.sdk.Editing.getUnsavedChangesCount(), 0);
+    let ok = false;
     try {
       const label = await action();
+      ok = true;
       state.unsaved = await quietly(() => state.sdk.Editing.getUnsavedChangesCount(), null);
       toast(t('done', { what: label || what }), true);
     } catch (error) {
       log('could not change the road', error);
-      toast(t(error?.message === 'same' ? 'same' : 'cannot'));
+      // A change can take several steps. If one fails, take back the ones already made.
+      await backTo(state.before);
+      toast(t(REASONS.includes(error?.message) ? error.message : 'cannot'));
     } finally {
       changing = false;
     }
     schedule(200);
+    return ok;
+  }
+
+  const REASONS = ['chooseFirst', 'nameWrongEn', 'nameWrongKm', 'nameNeedEn', 'nameNoCity', 'same', 'cutNear', 'cutMiss', 'splitTwoWay', 'splitShort', 'splitBusy', 'splitLoad', 'splitLoop'];
+  async function backTo(count) {
+    const { Editing } = state.sdk;
+    for (let i = 0; i < 40 && (await quietly(() => Editing.getUnsavedChangesCount(), count)) > count; i++) await quietly(() => Editing.undo(), null);
   }
 
   async function mayEdit(segmentId) {
@@ -1199,6 +2525,7 @@ function startRoadCheck() {
       if (!city) throw new Error('no city found');
       const street = (await dm.Streets.getStreet({ cityId: city.id, streetName: '' })) || (await dm.Streets.addStreet({ cityId: city.id, streetName: '' }));
       await dm.Segments.updateAddress({ segmentId, addressData: { primaryStreetId: street.id } });
+      tick('name');
       return t('didNone', { city: city.name ? `, ${city.name}` : '' });
     });
   }
@@ -1209,6 +2536,152 @@ function startRoadCheck() {
       if (!(await sdk.Editing.isEditingAllowed()) || !(await sdk.DataModel.Nodes.canEditTurns({ nodeId }))) throw new Error('not allowed');
       if (!(await sdk.DataModel.Nodes.allowNodeTurns({ nodeId, allow: true }))) throw new Error('nothing changed');
       return t('didTurns');
+    });
+  }
+
+  /* ---- cutting ---- */
+  const geoPoint = (coordinates) => ({ type: 'Point', coordinates });
+
+  /** Cuts one road, and makes sure that cars can still drive straight on. */
+  async function cut(segmentId, point) {
+    const { DataModel: dm } = state.sdk;
+    const parts = await dm.Segments.splitSegment({ segmentId, splitPoint: geoPoint(point) });
+    const [a, b] = await Promise.all(parts.map((id) => dm.Segments.getById({ segmentId: id })));
+    const nodeId = [a.fromNodeId, a.toNodeId].find((id) => id != null && id < 0 && (id === b.fromNodeId || id === b.toNodeId));
+    if (nodeId != null) {
+      const turns = await quietly(() => dm.Turns.getTurnsThroughNode({ nodeId }), []);
+      const open = turns.filter((x) => !x.isUTurn && x.isAllowed).length;
+      if (turns.length && open < (a.isAtoB || a.isBtoA ? 1 : 2)) await quietly(() => dm.Nodes.allowNodeTurns({ nodeId, allow: true }), null);
+    }
+    return parts;
+  }
+
+  let lastPreview = 0;
+  async function previewCut(place) {
+    if (!state.cutting || Date.now() - lastPreview < 50) return;
+    lastPreview = Date.now();
+    const hit = place && RoadCheckCore.cutAt(state.segments, [place.lon, place.lat]);
+    const { sdk } = state;
+    try {
+      if (!state.cutLayer) {
+        await sdk.Map.addLayer({
+          layerName: CUT_LAYER,
+          styleRules: [{ style: { strokeColor: '#d81b60', strokeWidth: 4, strokeOpacity: 1, strokeDashstyle: 'dash' } }, { predicate: (p) => p.near === true, style: { strokeColor: '#7b8794' } }],
+        });
+        state.cutLayer = true;
+      }
+      await sdk.Map.removeAllFeaturesFromLayer({ layerName: CUT_LAYER });
+      if (hit && state.cutting) await sdk.Map.addFeaturesToLayer({ layerName: CUT_LAYER, features: [{ type: 'Feature', id: 'cut', geometry: { type: 'LineString', coordinates: hit.across }, properties: { near: hit.toEnd < 5 } }] });
+    } catch (error) {
+      log('could not show the cut', error);
+    }
+  }
+
+  async function startCutting() {
+    if (state.cutting) return;
+    const { sdk } = state;
+    state.cutting = true;
+    state.open = true;
+    state.tab = 'road';
+    render();
+    let more = true;
+    while (more) {
+      state.segments = await quietly(() => sdk.DataModel.Segments.getAll(), []);
+      // Ends with an error when the person presses Esc
+      const point = await quietly(() => sdk.Map.drawPoint({ snapTo: 'segment' }), null);
+      if (!point) break;
+      const done = await change('', async () => {
+        const hit = RoadCheckCore.cutAt(await sdk.DataModel.Segments.getAll(), point.coordinates);
+        if (!hit) throw new Error('cutMiss');
+        if (hit.toEnd < 5) throw new Error('cutNear');
+        await mayEdit(hit.id);
+        await cut(hit.id, hit.point);
+        return t('didCut');
+      });
+      more = settings.stay && done;
+    }
+    state.cutting = false;
+    if (state.cutLayer) await quietly(() => sdk.Map.removeAllFeaturesFromLayer({ layerName: CUT_LAYER }), null);
+    render();
+  }
+
+  /** A loop needs 3 parts: one road gets two cuts, a pair of roads gets one. */
+  function fixLoop(ids) {
+    return change('', async () => {
+      const { DataModel: dm } = state.sdk;
+      const roads = await Promise.all(ids.map((segmentId) => dm.Segments.getById({ segmentId })));
+      const long = roads.reduce((a, b) => (RoadCheckCore.metresOf(a.geometry.coordinates) >= RoadCheckCore.metresOf(b.geometry.coordinates) ? a : b));
+      const line = long.geometry.coordinates;
+      await mayEdit(long.id);
+      if (RoadCheckCore.metresOf(line) < (ids.length === 1 ? 15 : 10)) throw new Error('cutNear');
+      if (ids.length === 1) {
+        const second = RoadCheckCore.pointAlong(line, 2 / 3);
+        const parts = await cut(long.id, RoadCheckCore.pointAlong(line, 1 / 3));
+        const rest = await Promise.all(parts.map((segmentId) => dm.Segments.getById({ segmentId })));
+        await cut(RoadCheckCore.cutAt(rest, second).id, second);
+      } else await cut(long.id, RoadCheckCore.pointAlong(line, 0.5));
+      return t('didLoop');
+    });
+  }
+
+  /* ---- one two-way road into two one-way roads ---- */
+  function splitRoad(segmentId) {
+    return change('', async () => {
+      const { DataModel: dm } = state.sdk;
+      await mayEdit(segmentId);
+      const road = await dm.Segments.getById({ segmentId });
+      if (road.isAtoB || road.isBtoA || road.isTwoWay === false) throw new Error('splitTwoWay');
+      if (road.junctionId || road.fromNodeId === road.toNodeId) throw new Error('splitLoop');
+      if (road.hasClosures || road.hasRestrictions || road.hasHouseNumbers) throw new Error('splitBusy');
+      const country = await quietly(() => dm.Countries.getTopCountry(), null);
+      const line = road.geometry.coordinates;
+      const pair = RoadCheckCore.carriageways(line, settings.space, { rightHand: country?.isLeftHandTraffic !== true, join: settings.joinEnds });
+      if (!pair) throw new Error('splitShort');
+
+      // Remember the roads and turns at both ends, to put the turns back afterwards
+      const A = { nodeId: road.fromNodeId, point: line[0] };
+      const B = { nodeId: road.toNodeId, point: line[line.length - 1] };
+      if (settings.joinEnds) {
+        for (const end of [A, B]) {
+          const node = await quietly(() => dm.Nodes.getById({ nodeId: end.nodeId }), null);
+          const near = node && (await Promise.all(node.connectedSegmentIds.map((id) => quietly(() => dm.Segments.getById({ segmentId: id }), null))));
+          const turns = near && near.every(Boolean) ? await quietly(() => dm.Turns.getTurnsThroughNode({ nodeId: end.nodeId }), null) : null;
+          if (!turns) throw new Error('splitLoad');
+          if (turns.some((x) => (x.fromSegmentId === segmentId || x.toSegmentId === segmentId) && x.restrictions?.length)) throw new Error('splitBusy');
+          end.others = node.connectedSegmentIds.filter((id) => id !== segmentId);
+          end.turns = turns;
+        }
+      }
+
+      // Cut the road in the middle, then stretch each half over the full length on its own side.
+      // The road's name, type and speeds stay on both.
+      const halves = await dm.Segments.splitSegment({ segmentId, splitPoint: geoPoint(RoadCheckCore.pointAlong(line, 0.5)) });
+      const first = await dm.Segments.getById({ segmentId: halves[0] });
+      const [there, back] = first.fromNodeId === A.nodeId ? halves : [halves[1], halves[0]];
+      await dm.Segments.updateSegment({ segmentId: there, geometry: { type: 'LineString', coordinates: pair.forward }, direction: 'A_TO_B' });
+      await dm.Segments.updateSegment({ segmentId: back, geometry: { type: 'LineString', coordinates: pair.back }, direction: 'B_TO_A' });
+      if (!settings.joinEnds) return t('didSplit');
+
+      await dm.Segments.connectSegments({ segmentIds: [there, B.others[0] ?? back], point: geoPoint(B.point) });
+      await dm.Segments.connectSegments({ segmentIds: [back, A.others[0] ?? there], point: geoPoint(A.point) });
+      // Two roads between the same two junctions confuse Waze, so the second one gets a junction in its middle
+      const parts = await cut(back, RoadCheckCore.pointAlong(pair.back, 0.5));
+      const nearA = await dm.Segments.getById({ segmentId: parts[0] });
+      const touchesA = (nearA.fromNodeId === A.nodeId || nearA.toNodeId === A.nodeId);
+      const [backAtA, backAtB] = touchesA ? parts : [parts[1], parts[0]];
+
+      // Turns as they were: cars arrive on one road now and leave on the other
+      for (const [end, arrive, leave] of [[A, backAtA, there], [B, there, backAtB]]) {
+        const now = await dm.Turns.getTurnsThroughNode({ nodeId: end.nodeId });
+        for (const old of end.turns) {
+          if (old.isPathTurn || old.isJunctionBoxTurn || (old.fromSegmentId !== segmentId && old.toSegmentId !== segmentId)) continue;
+          const from = old.fromSegmentId === segmentId ? arrive : old.fromSegmentId;
+          const to = old.toSegmentId === segmentId ? leave : old.toSegmentId;
+          const turn = now.find((x) => x.fromSegmentId === from && x.toSegmentId === to && !x.isPathTurn && !x.isJunctionBoxTurn);
+          if (turn && turn.isAllowed !== old.isAllowed) await dm.Turns.updateTurn({ turnId: turn.id, isAllowed: old.isAllowed });
+        }
+      }
+      return t('didSplit');
     });
   }
 
@@ -1244,7 +2717,7 @@ function startRoadCheck() {
         toast(t('undoOther'));
         return;
       }
-      await state.sdk.Editing.undo();
+      await backTo(state.before);
       toast(t('undone'));
     } catch (error) {
       log('could not undo', error);
@@ -1254,9 +2727,35 @@ function startRoadCheck() {
 
   async function readSelection() {
     const { sdk } = state;
+    const { DataModel: dm } = sdk;
     const selection = await quietly(() => sdk.Editing.getSelection(), null);
-    state.selected = selection?.objectType === 'segment' ? selection.ids : [];
-    state.road = state.selected.length === 1 ? await quietly(() => sdk.DataModel.Segments.getById({ segmentId: state.selected[0] }), null) : null;
+    const ids = selection?.objectType === 'segment' ? selection.ids : [];
+    const road = ids.length === 1 ? await quietly(() => dm.Segments.getById({ segmentId: ids[0] }), null) : null;
+    const namesOf = async (segmentId) => {
+      const address = await quietly(() => dm.Segments.getAddress({ segmentId }), null);
+      return address && { main: address.street?.name || '', city: address.city?.name || '', alts: (address.altStreets || []).map((x) => x.street || x).filter((x) => x?.name).map((x) => ({ id: x.id, name: x.name })) };
+    };
+    const address = road && (await namesOf(road.id));
+    // The boxes start from the names on the road, and keep what someone is typing
+    const now = road && `${road.id}|${address?.main}|${(address?.alts || []).map((x) => x.name)}`;
+    let { form, near } = state;
+    if (!road) [form, near] = [null, []];
+    else if (form?.now !== now) {
+      const { en, km } = RoadCheckCore.splitName(address?.main);
+      const khmer = (address?.alts || []).find((x) => RoadCheckCore.scriptOf(x.name) === 'km');
+      form = { now, en, km: km || khmer?.name || '', oldKm: khmer?.id };
+      near = [];
+      for (const nodeId of [road.fromNodeId, road.toNodeId]) {
+        const node = nodeId == null ? null : await quietly(() => dm.Nodes.getById({ nodeId }), null);
+        for (const id of (node?.connectedSegmentIds || []).slice(0, 6)) {
+          const other = id !== road.id && (await namesOf(id));
+          const main = other && other.main;
+          if (main && RoadCheckCore.scriptOf(main) !== 'km' && !near.some((x) => x.en === main)) near.push({ en: main, km: other.alts.find((x) => RoadCheckCore.scriptOf(x.name) === 'km')?.name || '' });
+        }
+      }
+    }
+    Object.assign(state, { selected: ids, road, address, form, near });
+    if (road && !settings.path.select) tick('select');
     if (state.open && state.tab === 'road') render();
   }
 
@@ -1264,14 +2763,17 @@ function startRoadCheck() {
   function markRight(f) {
     settings.right = [...settings.right.filter((k) => k !== f.key), f.key].slice(-500);
     persist();
-    state.findings = state.findings.filter((x) => x.key !== f.key);
+    state.at = Math.max(0, inKind().indexOf(f));
+    for (const list of ['findings', 'own']) state[list] = state[list].filter((x) => x.key !== f.key);
     render();
     draw();
   }
 
   async function showOnMap(f) {
     state.active = f.key;
+    tick('show');
     render();
+    if (state.open && state.tab === 'check') toCard();
     draw();
     try {
       const zoom = await state.sdk.Map.getZoomLevel();
@@ -1294,7 +2796,7 @@ function startRoadCheck() {
 
   const copyLink = (f, button) => copyText(`${linkFor(f)}\n${fText(f, 'title')}: ${fText(f, 'detail')}`, button);
 
-  async function copyText(text, button) {
+  async function copyText(text, button, label = 'copy') {
     let ok = false;
     try {
       await navigator.clipboard.writeText(text);
@@ -1303,7 +2805,7 @@ function startRoadCheck() {
       log('could not copy', error);
     }
     button.textContent = t(ok ? 'copied' : 'copyFailed');
-    setTimeout(() => { button.textContent = t('copy'); }, 1800);
+    setTimeout(() => { button.textContent = t(label); }, 1800);
   }
 
   async function toMetric() {
@@ -1337,7 +2839,9 @@ function startRoadCheck() {
       await sdk.Map.removeAllFeaturesFromLayer({ layerName: LAYER });
       if (!settings.rings) return;
       const features = [];
-      state.findings.slice(0, MAX_SHOWN).forEach((f, i) => {
+      const list = inKind();
+      const from = Math.floor(Math.max(0, list.findIndex((f) => f.key === state.active)) / MAX_SHOWN) * MAX_SHOWN;
+      list.slice(from, from + MAX_SHOWN).forEach((f, i) => {
         const active = f.key === state.active;
         features.push({ type: 'Feature', id: `ring-${i}`, geometry: { type: 'Point', coordinates: [f.lon, f.lat] }, properties: { kind: f.high ? 'high' : 'low', active } });
         if (f.to) features.push({ type: 'Feature', id: `gap-${i}`, geometry: { type: 'LineString', coordinates: [[f.lon, f.lat], f.to] }, properties: { kind: 'gap', active: false } });
@@ -1382,19 +2886,42 @@ function startRoadCheck() {
       const waitingBoxes = b.filter((s) => s && s.status === 'OPEN' && s.bbox && (s.suggestions || []).some((x) => (x.edits || []).some((e) => e.actionType === 'ADD' && e.objectType === 'segment'))).map((s) => s.bbox);
       state.imperial = user.isImperial === true;
 
-      const targetIds = settings.scope === 'mine' ? segments.filter((s) => s.id < 0 || edited.has(s.id)).map((s) => s.id) : null;
-      const found = targetIds && !targetIds.length ? [] : RoadCheckCore.check({ segments, nodes, turns, pending, waitingBoxes, targetIds, viewBox: targetIds ? null : extent }, { gapMetres: settings.gap });
+      state.all = segments;
+      state.practice = (await quietly(() => sdk.Editing.isPracticeModeOn(), false)) === true;
+      state.pending = await quietly(() => sdk.Editing.getUnsavedChangesCount(), 0);
+      if (state.practice) tick('practice');
+      if (!state.imperial) tick('units');
+      if (state.user?.userName !== state.profileOf) {
+        state.profileOf = state.user?.userName;
+        const page = state.profileOf ? await quietly(() => dm.Users.getUserProfileLink({ userName: state.profileOf }), null) : null;
+        state.profile = /^https:\/\/([\w-]+\.)*waze\.com\//.test(page || '') ? page : null;
+      }
+
+      // One check gives three answers: the list, your own edits before you save, and the colors on the map
+      const ownIds = segments.filter((s) => s.id < 0 || edited.has(s.id)).map((s) => s.id);
+      const everything = settings.scope === 'all' || settings.color === 'problems';
+      const streets = await quietly(() => dm.Streets.getAll(), []);
+      const input = { segments, nodes, turns, streets, pending, waitingBoxes, ownIds, targetIds: everything ? null : ownIds, viewBox: extent };
       const hidden = new Set(settings.right);
-      state.findings = found.filter((f) => !settings.off.includes(f.type) && !hidden.has(f.key));
+      const all = (everything || ownIds.length ? RoadCheckCore.check(input, { gapMetres: settings.gap }) : []).filter((f) => !settings.off.includes(f.type) && !hidden.has(f.key) && !hidden.has(f.was));
+      // A road that only joins one you edited is checked for how they meet, not for its own name or speed
+      const yours = new Set([...touched, ...segments.filter((s) => s.id < 0).map((s) => s.id)]);
+      const yourStreets = new Set(segments.filter((s) => yours.has(s.id)).map((s) => s.primaryStreetId));
+      const about = [...NAMES, 'speed', 'halfSpeed', 'fast', 'height', 'bend'];
+      state.own = all.filter((f) => f.own && (!about.includes(f.type) || f.ids.some((id) => yours.has(id)) || (f.streetId != null && yourStreets.has(f.streetId))));
+      state.findings = settings.scope === 'mine' ? state.own : all.filter((f) => f.inside);
+      if (state.kind && !state.findings.some((f) => f.type === state.kind)) state.kind = '';
       state.status = !segments.length ? 'zoom' : 'ok';
       state.reviews = b.filter((e) => e && e.status === 'OPEN' && e.bbox).map(toReview).sort((x, y) => (x.on || 0) - (y.on || 0));
       countSent(b);
       await readSelection();
-      const streets = state.color === 'noName' ? await dm.Streets.getAll() : [];
-      await drawColors({ segments, nodes, streets }, extent);
+      const marks = new Map();
+      if (settings.color === 'problems') for (const f of all) for (const id of f.type === 'gap' ? f.ids.slice(0, 1) : f.ids) if (marks.get(id) !== 'high') marks.set(id, f.high ? 'high' : 'low');
+      await drawColors({ segments, nodes, streets, marks, rank: state.user?.rank ?? null }, extent);
     } catch (error) {
       log('check failed', error);
       state.findings = [];
+      state.own = [];
       state.status = 'paused';
     } finally {
       running = false;
@@ -1418,7 +2945,11 @@ function startRoadCheck() {
     };
     on('wme-after-edit', async (payload) => {
       for (const item of payload?.affectedObjects || []) {
-        if (item.objectType === 'segment') edited.add(item.objectId);
+        if (item.objectType === 'segment') {
+          edited.add(item.objectId);
+          touched.add(item.objectId);
+          if (item.objectId < 0 && !changing) tick('draw'); // not one of this script's own cuts
+        }
         if (item.objectType === 'node') {
           const node = await quietly(() => sdk.DataModel.Nodes.getById({ nodeId: item.objectId }), null);
           (node?.connectedSegmentIds || []).forEach((id) => edited.add(id));
@@ -1427,17 +2958,31 @@ function startRoadCheck() {
       schedule();
     });
     on('wme-after-undo', () => schedule());
-    on('wme-no-edits', () => { edited.clear(); schedule(); });
+    on('wme-no-edits', () => {
+      // The editor also says this after a save, so leave a moment for the count
+      setTimeout(async () => {
+        if (await quietly(() => sdk.Editing.getUnsavedChangesCount(), 0)) return;
+        edited.clear();
+        touched.clear();
+        schedule();
+      }, 400);
+    });
     on('wme-save-finished', (payload) => {
-      if (payload?.success) edited.clear();
+      if (payload?.success) {
+        countSaved();
+        edited.clear();
+        state.sources.clear();
+      }
       schedule(800);
     });
     on('wme-map-data-loaded', () => schedule());
-    on('wme-map-move-end', () => { if (settings.scope === 'all' || state.color !== 'off') schedule(); });
+    on('wme-map-move-end', () => { if (settings.scope === 'all' || settings.color !== 'off') schedule(); });
     on('wme-selection-changed', () => readSelection());
+    on('wme-map-mouse-move', previewCut);
+    for (const name of ['wme-logged-in', 'wme-logged-out', 'wme-user-settings-changed']) on(name, () => schedule());
   }
 
-  /* ---- keyboard: Alt+K and Alt+N, listed in the editor's own shortcut window ---- */
+  /* ---- keyboard: Alt+K, Alt+J, Alt+C and Alt+N, listed in the editor's own shortcut window ---- */
   async function addKeys() {
     const { Shortcuts } = state.sdk;
     const add = async (shortcutId, keys, description, callback) => {
@@ -1449,6 +2994,9 @@ function startRoadCheck() {
       }
     };
     await add('road-check-open', 'A+k', `Road Check: ${t('keyOpen')}`, () => { state.open = !state.open; render(); });
+    await add('road-check-next', 'A+j', `Road Check: ${t('keyNext')}`, () => step(1));
+    await add('road-check-back', 'AS+j', `Road Check: ${t('keyBack')}`, () => step(-1));
+    await add('road-check-cut', 'A+c', `Road Check: ${t('keyCut')}`, startCutting);
     await add('road-check-none', 'A+n', `Road Check: ${t('keyNone')}`, async () => {
       await readSelection();
       state.open = true;
@@ -1472,6 +3020,7 @@ function startRoadCheck() {
     document.body.append(host);
     render();
     window.addEventListener('resize', place);
+    for (const name of ['keydown', 'keypress', 'keyup']) window.addEventListener(name, guardKeys, true);
     const started = Date.now();
     while (!window.SDK_INITIALIZED) {
       if (Date.now() - started > 90000) {

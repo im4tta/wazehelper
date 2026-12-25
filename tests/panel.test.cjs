@@ -1,0 +1,376 @@
+/* The panel, opened in a stand-in browser page with a stand-in editor. Run: npm i jsdom, then node --test tests/panel.test.cjs */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { JSDOM } = require('jsdom');
+const mock = require('./mock-editor.cjs');
+
+const code = fs.readFileSync(path.join(__dirname, '..', 'road-check.user.js'), 'utf8');
+const { ROAD_CHECK_TEXT: TEXT } = require('../road-check.user.js');
+const STORE = 'road-check-km:v1';
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function open(options = {}) {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://www.waze.com/editor', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom;
+  const editor = mock.create(options);
+  if (options.saved) window.localStorage.setItem(STORE, JSON.stringify(options.saved));
+  const copied = [];
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async (x) => { copied.push(x); } } });
+  const requests = [];
+  window.fetch = (...a) => { requests.push(a); throw new Error('no network'); };
+  window.XMLHttpRequest = class { constructor() { requests.push('xhr'); } };
+  window.open = (...a) => { requests.push(a); };
+  const errors = [];
+  window.console.info = (...a) => { if (a[2] instanceof Error || String(a[1]).startsWith('could not') || String(a[1]).startsWith('check failed')) errors.push(a.slice(1).join(' ')); };
+  window.SDK_INITIALIZED = Promise.resolve();
+  window.getWmeSdk = () => editor.sdk;
+  window.eval(code);
+  const root = window.document.querySelector('#road-check-host').shadowRoot.querySelector('.root');
+  const ui = {
+    dom, window, editor, root, copied, requests, errors,
+    store: () => JSON.parse(window.localStorage.getItem(STORE) || '{}'),
+    text: () => root.textContent,
+    all: (sel) => [...root.querySelectorAll(sel)],
+    button: (label) => ui.all('button').find((b) => b.textContent.trim() === label),
+    press: async (label, ms = 40) => {
+      const b = typeof label === 'string' ? ui.button(label) : label;
+      assert.ok(b, `no button "${label}" in: ${root.textContent.slice(0, 400)}`);
+      assert.ok(!b.disabled, `button "${label}" is off`);
+      b.click();
+      await wait(ms);
+    },
+    tab: (id) => ui.press(root.querySelector(`[data-k="tab-${id}"]`)),
+    type: async (key, value) => {
+      const input = root.querySelector(`[data-k="${key}"]`);
+      input.value = value;
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      await wait(10);
+    },
+    key: (node, key, extra = {}) => {
+      const event = new window.KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true, ...extra });
+      node.dispatchEvent(event);
+      return event;
+    },
+  };
+  await wait(60);
+  if (options.panel !== false) {
+    root.querySelector('.pill').click();
+    await wait(80);
+  }
+  return ui;
+}
+const en = (more = {}) => ({ lang: 'en', scope: 'all', news: 4, startHide: true, ...more });
+const E = TEXT.en;
+
+test('every text, button name and lesson exists in both languages', () => {
+  const shape = (x) => (Array.isArray(x) ? x.map(shape) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, shape(v)])) : typeof x);
+  assert.deepEqual(shape(TEXT.km), shape(TEXT.en));
+  const holes = (x) => (typeof x === 'string' ? [...new Set(x.match(/\{\w+\}/g) || [])].sort() : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, holes(v)])) : []);
+  assert.deepEqual(holes(TEXT.km), holes(TEXT.en));
+  for (const [, meaning] of TEXT.km.words) assert.match(meaning, /[\u1780-\u17ff]/);
+});
+
+test('it starts in Khmer, and a first-time user sees the first steps', async () => {
+  const ui = await open();
+  assert.match(ui.text(), new RegExp(TEXT.km.startTitle.replace('?', '\\?')));
+  assert.equal(ui.root.lang, 'km');
+  await ui.press(TEXT.km.startGo);
+  assert.match(ui.text(), /ក្នុង 9 ជំហាន/);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('no page shows a missing text, in either language', async () => {
+  for (const lang of ['km', 'en']) {
+    const ui = await open({ saved: en({ lang }), rank: 1 });
+    ui.editor.select(3);
+    await wait(40);
+    for (const id of ['check', 'road', 'colors', 'review', 'guide']) {
+      await ui.tab(id);
+      assert.doesNotMatch(ui.text(), /undefined|\[object|\{\w+\}|NaN/, `${lang} ${id}`);
+    }
+    for (const part of Object.keys(TEXT.en.parts)) {
+      await ui.press(ui.root.querySelector(`[data-k="part-${part}"]`));
+      assert.doesNotMatch(ui.text(), /undefined|\[object|\{\w+\}|NaN/, `${lang} ${part}`);
+    }
+    await ui.press(ui.all('.x')[0]);
+    assert.doesNotMatch(ui.text(), /undefined|\[object|\{\w+\}|NaN/, `${lang} settings`);
+    assert.deepEqual(ui.errors, []);
+  }
+});
+
+test('settings from version 2.0.2 and 3.0.0 carry over, with a short note on what is new', async () => {
+  const old = { lang: 'en', scope: 'all', gap: 20, rings: false, color: 'noSpeed', space: 12, off: ['node', 'bend'], right: ['gap:1,2'], presets: [{ type: 1, speed: 40, unpaved: true }], seen: ['a'], sent: { day: '', user: '', ids: [] }, pos: { x: 10, y: 20 } };
+  const ui = await open({ saved: old });
+  assert.match(ui.text(), /New in version 4/);
+  await ui.press(E.newsOk);
+  const now = ui.store();
+  for (const [k, v] of Object.entries(old)) if (k !== 'sent') assert.deepEqual(now[k], v, k);
+  assert.equal(now.news, 4);
+  assert.doesNotMatch(ui.text(), /New in version 4/);
+});
+
+test('broken settings do not stop it', async () => {
+  const ui = await open({ saved: { lang: 5, path: 'x', work: [], off: 'no', presets: 3, sent: 'x', pos: { x: 'a' }, size: 9, color: 'zzz' } });
+  assert.ok(ui.root.querySelector('.panel'));
+  assert.deepEqual(ui.errors, []);
+});
+
+test('the list finds the planted mistakes, and Next goes through them one by one', async () => {
+  const ui = await open({ saved: en() });
+  for (const type of ['gap', 'street', 'fast', 'nameMixed', 'nameKhmer', 'nameShort']) assert.match(ui.text(), new RegExp(E.findings[type].title), type);
+  const total = ui.all('.card').length;
+  await ui.press(E.goNext);
+  assert.match(ui.text(), new RegExp(`1 of ${total}`));
+  assert.equal(ui.all('.card.active').length, 1);
+  ui.editor.shortcuts['road-check-next'].callback();
+  await wait(40);
+  assert.match(ui.text(), new RegExp(`2 of ${total}`));
+  ui.editor.shortcuts['road-check-back'].callback();
+  await wait(20);
+  ui.editor.shortcuts['road-check-back'].callback();
+  await wait(40);
+  assert.match(ui.text(), new RegExp(`${total} of ${total}`));
+  assert.ok(ui.editor.calls.filter(([c]) => c === 'setMapCenter').length >= 4);
+});
+
+test('a problem marked as right leaves the list, stays away, and Next takes the one after it', async () => {
+  const ui = await open({ saved: en() });
+  const total = ui.all('.card').length;
+  await ui.press(E.goNext);
+  const second = ui.all('.card h2')[1].textContent;
+  await ui.press(ui.root.querySelector('.card.active').querySelectorAll('button')[3]?.textContent === E.right ? ui.root.querySelector('.card.active').querySelectorAll('button')[3] : [...ui.root.querySelectorAll('.card.active button')].find((b) => b.textContent === E.right));
+  assert.equal(ui.all('.card').length, total - 1);
+  await ui.press(E.goNext);
+  assert.equal(ui.root.querySelector('.card.active h2').textContent, second);
+  await ui.press(E.recheck, 80);
+  assert.equal(ui.all('.card').length, total - 1);
+});
+
+test('the kind list shows one kind only', async () => {
+  const ui = await open({ saved: en() });
+  const select = ui.root.querySelector('[data-k="kind"]');
+  select.value = 'nameShort';
+  select.dispatchEvent(new ui.window.Event('change'));
+  await wait(20);
+  assert.equal(ui.all('.card').length, 1);
+  assert.match(ui.text(), /Write Preah Norodom Blvd in full: Preah Norodom Boulevard\./);
+});
+
+test('naming one road: English as the main name, Khmer as the alternate, other alternates stay', async () => {
+  const ui = await open({ saved: en(), rank: 5 });
+  ui.editor.select(4); // "Street 63 ផ្លូវ ៦៣" in one name
+  await ui.tab('road');
+  await wait(40);
+  assert.equal(ui.root.querySelector('[data-k="name-en"]').value, 'Street 63');
+  assert.equal(ui.root.querySelector('[data-k="name-km"]').value, 'ផ្លូវ ៦៣');
+  await ui.press('ផ្លូវលេខ ៦៣');
+  await ui.press(E.nameApply, 80);
+  const { segments, streets } = ui.editor.db();
+  const road = segments.find((s) => s.id === 4);
+  const name = (id) => streets.find((x) => x.id === id).name;
+  assert.equal(name(road.primaryStreetId), 'Street 63');
+  assert.deepEqual(road.alternateStreetIds.map(name), ['ផ្លូវលេខ ៦៣']);
+  assert.equal(ui.editor.calls.filter(([c]) => c === 'updateAddress').length, 1);
+  assert.match(ui.text(), /isn’t saved yet/);
+  await ui.press(E.undo, 80);
+  assert.equal(ui.editor.db().segments.find((s) => s.id === 4).primaryStreetId, 5);
+});
+
+test('naming keeps an alternate name in another language, and reuses a street that exists', async () => {
+  const town = mock.sampleTown();
+  town.streets.push({ id: 7, cityId: 10, name: 'Rue 271', isEmpty: false });
+  town.segments[4].alternateStreetIds = [7];
+  const ui = await open({ saved: en(), town, rank: 5 });
+  ui.editor.select(5);
+  await ui.tab('road');
+  await wait(40);
+  await ui.type('name-en', '  Street   271 ');
+  await ui.type('name-km', 'ផ្លូវលេខ\u200b ២៧១');
+  await ui.press(E.nameApply, 80);
+  const road = ui.editor.db().segments.find((s) => s.id === 5);
+  assert.equal(road.primaryStreetId, 2);
+  assert.deepEqual(road.alternateStreetIds, [7, 3]);
+});
+
+test('naming refuses a wrong box, an empty main name, and a road that may not be edited', async () => {
+  const ui = await open({ saved: en(), denied: [3], rank: 1 });
+  ui.editor.select(5);
+  await ui.tab('road');
+  await wait(40);
+  await ui.type('name-km', 'ផ្លូវលេខ ៥');
+  await ui.press(E.nameApply, 60);
+  assert.match(ui.text(), new RegExp(E.nameNeedEn));
+  await ui.type('name-en', 'ផ្លូវ');
+  assert.match(ui.text(), new RegExp(E.nameWrongEn));
+  await ui.press(E.nameApply, 60);
+  assert.equal(ui.editor.calls.length, 0);
+  ui.editor.select(3);
+  await wait(60);
+  await ui.type('name-en', 'Preah Norodom Boulevard');
+  await ui.press(E.nameApply, 60);
+  assert.match(ui.text(), /Couldn’t change it/);
+  assert.equal(ui.editor.calls.filter(([c]) => c === 'updateAddress').length, 0);
+});
+
+test('typing survives a new check, and letters never reach the editor', async () => {
+  const ui = await open({ saved: en(), rank: 5 });
+  ui.editor.select(5);
+  await ui.tab('road');
+  await wait(40);
+  const box = () => ui.root.querySelector('[data-k="name-en"]');
+  box().focus();
+  await ui.type('name-en', 'Street 4');
+  ui.editor.fire('wme-map-data-loaded');
+  await wait(650);
+  assert.equal(box().value, 'Street 4');
+  assert.equal(ui.root.getRootNode().activeElement, box());
+  let heard = 0;
+  ui.window.document.addEventListener('keydown', () => heard++);
+  ui.key(box(), 'w');
+  assert.equal(heard, 0);
+  ui.key(ui.root.querySelector('main'), 'w');
+  assert.equal(heard, 1, 'other keys still work the editor');
+});
+
+test('arrow keys move between the tabs', async () => {
+  const ui = await open({ saved: en() });
+  const first = ui.root.querySelector('[data-k="tab-check"]');
+  first.focus();
+  ui.key(first, 'ArrowRight');
+  await wait(20);
+  const now = ui.root.getRootNode().activeElement;
+  assert.equal(now.dataset.k, 'tab-road');
+  ui.key(now, 'End');
+  await wait(20);
+  assert.equal(ui.root.getRootNode().activeElement.dataset.k, 'tab-guide');
+});
+
+test('a locked road offers a request with the lock level and a link', async () => {
+  const ui = await open({ saved: en(), rank: 0 });
+  ui.editor.select(3);
+  await ui.tab('road');
+  await wait(40);
+  assert.match(ui.text(), /locked at level 4 and you are level 1/);
+  await ui.press(E.copyUnlock);
+  assert.match(ui.copied[0], /Lock level: 4 \(my level: 1\)/);
+  assert.match(ui.copied[0], /https:\/\/www\.waze\.com\/editor\?env=row&lat=.*segments=3/);
+});
+
+test('the help request is in both languages, with a link', async () => {
+  const ui = await open({ saved: en() });
+  await ui.press(ui.all('.card button').find((b) => b.textContent === E.why));
+  await ui.press(E.askHelp);
+  assert.ok(ui.copied[0].includes(TEXT.km.helpTitle) && ui.copied[0].includes(E.helpTitle) && ui.copied[0].includes('/editor?'));
+});
+
+test('before you save: counts your own edits, and writes a note for the reviewer', async () => {
+  const ui = await open({ saved: en({ scope: 'mine' }), rank: 0 });
+  await ui.tab('review');
+  assert.match(ui.text(), new RegExp(E.beforeNone));
+  ui.editor.addRoad({ id: -50, fromNodeId: -51, toNodeId: -52, geometry: { type: 'LineString', coordinates: [mock.at(-100, 9), mock.at(-100, 90)] } }, [{ id: -51, geometry: {}, connectedSegmentIds: [] }, { id: -52, geometry: {}, connectedSegmentIds: [] }]);
+  await wait(700);
+  assert.match(ui.text(), /Unsaved edits: 1/);
+  assert.match(ui.text(), /Serious problems on roads you edited: 2/); // joins nothing, and has no address
+  assert.match(ui.text(), /Suggestions left today: about 10/);
+  await ui.press(E.noteSources.sign);
+  await ui.press(E.noteCopy);
+  assert.match(ui.copied[0], /New roads: 1\. Source: saw the sign/);
+  assert.match(ui.copied[0], /គូរផ្លូវថ្មី 1/);
+  await ui.press(E.look, 80);
+  assert.match(ui.text(), new RegExp(E.findings.gap.title));
+});
+
+test('my work counts what you saved, and nothing from practice mode', async () => {
+  for (const practice of [false, true]) {
+    const ui = await open({ saved: en(), rank: 5, practice });
+    ui.editor.select(5);
+    await ui.tab('road');
+    await wait(40);
+    await ui.type('name-en', 'Street 9');
+    await ui.press(E.nameApply, 700);
+    ui.editor.saved();
+    await wait(30);
+    assert.equal(ui.store().work?.total || 0, practice ? 0 : 1);
+    assert.equal(ui.store().path.save === true, !practice);
+    assert.equal(ui.store().path.practice === true, practice);
+    await ui.tab('guide');
+    assert.match(ui.text(), practice ? new RegExp(E.workNone) : /1Total/);
+  }
+});
+
+test('search finds a word from either language', async () => {
+  const ui = await open({ saved: en({ lang: 'km' }) });
+  await ui.tab('guide');
+  await ui.type('search', 'elevation');
+  assert.match(ui.text(), /កម្ពស់ផ្លូវ/);
+  await ui.type('search', 'ស្ពាន');
+  assert.match(ui.text(), /Elevation/);
+  await ui.type('search', 'zzzz');
+  assert.match(ui.text(), new RegExp(TEXT.km.searchNone.slice(0, 12)));
+});
+
+test('colors: each question colors its own roads', async () => {
+  const ui = await open({ saved: en({ color: 'noKhmer' }), rank: 0 });
+  const colored = () => ui.editor.layers['Road Check colors'].map((f) => f.id).sort();
+  assert.deepEqual(colored(), ['c-3']);
+  await ui.tab('colors');
+  await ui.press(E.colors.locked, 80);
+  assert.deepEqual(colored(), ['c-3']);
+  await ui.press(E.colors.noName, 80);
+  assert.deepEqual(colored(), ['c-5']);
+  await ui.press(E.colors.off, 80);
+  assert.deepEqual(colored(), []);
+});
+
+test('the list keeps only your own roads, while the colors still show the others', async () => {
+  const ui = await open({ saved: en({ scope: 'mine' }) });
+  assert.equal(ui.all('.card').length, 0);
+  assert.ok(ui.editor.layers['Road Check colors'].length >= 4);
+});
+
+test('cut, split and loop still work, each on one road, and undo takes them back', async () => {
+  const ui = await open({ saved: en({ joinEnds: false }), rank: 5 });
+  ui.editor.select(1);
+  await ui.tab('road');
+  await wait(40);
+  await ui.press(E.splitGo, 100);
+  assert.match(ui.text(), /split into two one-way roads/);
+  assert.equal(ui.editor.db().segments.length, 7);
+  await ui.press(E.undo, 100);
+  assert.equal(ui.editor.db().segments.length, 6);
+});
+
+test('text size and language are kept', async () => {
+  const ui = await open({ saved: en() });
+  await ui.press(ui.all('.x')[0]);
+  const size = ui.root.querySelector('[data-k="size"]');
+  size.value = '1.3';
+  size.dispatchEvent(new ui.window.Event('change'));
+  await wait(20);
+  assert.equal(ui.store().size, 1.3);
+  assert.equal(ui.root.style.getPropertyValue('--size'), '1.3');
+  await ui.press('ខ្មែរ');
+  assert.equal(ui.store().lang, 'km');
+});
+
+test('the promises: no saving, no deleting, no network, no change without a press', async () => {
+  const ui = await open({ saved: en(), rank: 5 });
+  ui.editor.select(4);
+  for (const id of ['road', 'colors', 'review', 'guide', 'check']) await ui.tab(id);
+  for (let i = 0; i < 4; i++) await ui.press(E.goNext);
+  assert.equal(ui.editor.calls.filter(([c]) => c !== 'setMapCenter').length, 0);
+  assert.deepEqual(ui.requests, []);
+  // The code itself holds none of these calls
+  assert.doesNotMatch(code, /Editing\.save|deleteSegment|\bfetch\(|XMLHttpRequest|GM_|sendBeacon|WebSocket|innerHTML|\beval\(|window\.open/);
+  assert.match(code, /@grant\s+none/);
+});
+
+test('it pauses politely when the editor changes', async () => {
+  const ui = await open({ saved: en(), panel: false });
+  ui.editor.sdk.DataModel.Segments.getAll = async () => { throw new Error('gone'); };
+  ui.root.querySelector('.pill').click();
+  await wait(100);
+  assert.match(ui.text(), new RegExp(E.paused.slice(0, 20)));
+});

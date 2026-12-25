@@ -1,29 +1,43 @@
 # ពិនិត្យផ្លូវ / Road Check
 
-An unofficial userscript for the Waze Map Editor, in Khmer and English. It finds likely mistakes on your roads and can fix one road at a time when you press a button. It never saves or sends for you.
+An unofficial helper for the Waze Map Editor, in Khmer and English. It helps Khmer map editors find road mistakes, fix one road at a time, write road names properly and learn step by step. It never saves or sends for you.
 
-Not made, approved or supported by Waze. Version 2.0.2 is an early version: its parts were tried in the editor's practice mode, and it still needs more testing by signed-in editors. Look over every change before you save or send it.
+Not made, approved or supported by Waze.
+
+**About version 4.0.0:** every check and button passes automatic tests in a stand-in for the editor. The new parts still need more use by signed-in editors in the real one, so try them in practice mode first and look over every change before you save or send it.
 
 ## ខ្មែរ
 
-Script ក្រៅផ្លូវការសម្រាប់ Waze Map Editor។ វាស្វែងរកកន្លែងដែលអាចមានកំហុស ហើយអាចកែម្ដងមួយផ្លូវ នៅពេលអ្នកចុចប៊ូតុង។ វាមិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។
+ជំនួយក្រៅផ្លូវការសម្រាប់ Waze Map Editor។ វាជួយអ្នករកកំហុសលើផ្លូវ កែម្ដងមួយផ្លូវ ដាក់ឈ្មោះផ្លូវឱ្យត្រឹមត្រូវ និងរៀនម្ដងមួយជំហាន។ វាមិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។
 
-នេះជាកំណែដំបូង។ វាត្រូវបានសាកល្បងក្នុង practice mode ហើយនៅត្រូវការការសាកល្បងបន្ថែមដោយអ្នកកែដែលបានចូលគណនី។ សូមពិនិត្យការកែនីមួយៗ មុនរក្សាទុក ឬផ្ញើ។
+**អំពីកំណែ 4.0.0៖** ការពិនិត្យ និងប៊ូតុងទាំងអស់បានឆ្លងកាត់ការសាកល្បងស្វ័យប្រវត្តិ ក្នុងកម្មវិធីសាកល្បងដែលធ្វើត្រាប់តាមកម្មវិធីពិត។ មុខងារថ្មីៗនៅត្រូវការការសាកល្បងបន្ថែមក្នុងកម្មវិធីពិត។ សូមសាកវាក្នុង Practice mode មុនសិន ហើយពិនិត្យការកែនីមួយៗ មុនរក្សាទុក ឬផ្ញើ។
 
 ### ដំឡើង
 
 1. បន្ថែម Tampermonkey ទៅក្នុង Chrome, Edge ឬ Firefox នៅលើកុំព្យូទ័រ។
 2. ក្នុង Chrome ឬ Edge សូមចុចស្ដាំលើរូប Tampermonkey ចុច **Manage Extension** រួចបើក **Allow User Scripts**។
-3. បើក Tampermonkey ចុច **Create a new script** លុបអ្វីៗទាំងអស់ បិទភ្ជាប់អត្ថបទពីឯកសារ `road-check.user.js` រួចចុច Ctrl + S។
+3. បើក [Road Check លើ Greasy Fork](https://greasyfork.org/scripts/612731) រួចចុចប៊ូតុងដំឡើង។
 4. ផ្ទុក Waze Map Editor ឡើងវិញ។ ប៊ូតុង **ពិនិត្យផ្លូវ** បង្ហាញនៅខាងលើផែនទី។
+
+បើអ្នកធ្លាប់ប្រើកំណែចាស់ ការកំណត់របស់អ្នកនៅដដែល។
+
+### ទើបចាប់ផ្ដើម?
+
+បើកផ្ទាំង **រៀន**។ មាន 9 ជំហាន ពីការសាកល្បងដំបូង ដល់ការជម្រាបសួរសហគមន៍។ Script គូសចំណាំឱ្យ ពេលអ្នកធ្វើរួច។
 
 ### អ្វីដែលវាអាចធ្វើ
 
-- **បញ្ហា៖** រកផ្លូវមិនទាន់ភ្ជាប់ ការបត់ត្រូវបានបិទ Street មិនទាន់កំណត់ និងបញ្ហាផ្សេងទៀត។
-- **កែផ្លូវ៖** ប្ដូរប្រភេទ ល្បឿន និងផ្ទៃផ្លូវ លើផ្លូវមួយដែលអ្នកបានជ្រើសរើស។
-- **ពណ៌៖** បង្ហាញផ្លូវគ្មានឈ្មោះ គ្មានល្បឿនកំណត់ ផ្លូវទាល់ ឬផ្លូវដី។
-- **សំណើ៖** មើលសំណើដែលរង់ចាំក្នុងតំបន់នេះ ម្ដងមួយៗ។
-- **មេរៀន៖** មេរៀនខ្លីៗ និងគ្រាប់ចុចងាយៗ។
+- **បញ្ហា៖** ពិនិត្យ 20 យ៉ាង ដូចជាផ្លូវមិនទាន់ភ្ជាប់ ការបត់ត្រូវបានបិទ ផ្លូវត្រួតគ្នា ឬឈ្មោះសរសេរកាត់។ ចុច **បន្ទាប់** ដើម្បីមើលម្ដងមួយ។
+- **កែផ្លូវ៖** ដាក់ឈ្មោះអង់គ្លេស និងខ្មែរ ប្ដូរប្រភេទ ល្បឿន និងផ្ទៃផ្លូវ កាត់ផ្លូវ ឬបំបែកជាផ្លូវឯកទិសពីរ។
+- **ពណ៌៖** បង្ហាញផ្លូវដែលមានបញ្ហា គ្មានឈ្មោះ គ្មានឈ្មោះខ្មែរ គ្មានល្បឿនកំណត់ ផ្លូវទាល់ ផ្លូវដី ឬសោខ្ពស់ជាងកម្រិតអ្នក។
+- **សំណើ៖** ពិនិត្យម្ដងទៀតមុនរក្សាទុក សរសេរសារប្រាប់អ្នកពិនិត្យ និងមើលសំណើដែលរង់ចាំក្នុងតំបន់នេះ។
+- **រៀន៖** មេរៀនខ្លីៗ 14 ពាក្យក្នុងកម្មវិធី 43 ច្បាប់ល្បឿនកម្ពុជា និងគ្រាប់ចុចងាយៗ។ ស្វែងរកបានជាខ្មែរ ឬអង់គ្លេស។
+
+### ត្រូវការជំនួយ?
+
+- **ផ្លូវចាក់សោ៖** ជ្រើសរើសផ្លូវ រួចចុច **ចម្លងសារសុំបើកសោ**។
+- **មិនប្រាកដអំពីបញ្ហាមួយ៖** ចុច **ចម្លងសារសុំជំនួយ**។
+- បិទភ្ជាប់សារនោះក្នុងវេទិកា Waze កម្ពុជា។ Script មិនផ្ញើវាជំនួសអ្នកទេ។
 
 ## English
 
@@ -31,8 +45,23 @@ Script ក្រៅផ្លូវការសម្រាប់ Waze Map Editor
 
 1. Add Tampermonkey to Chrome, Edge or Firefox on a computer.
 2. In Chrome or Edge, right-click the Tampermonkey icon, choose **Manage Extension** and turn on **Allow User Scripts**.
-3. Open Tampermonkey, choose **Create a new script**, delete everything there, paste the text of `road-check.user.js` and press Ctrl + S.
+3. Open [Road Check on Greasy Fork](https://greasyfork.org/scripts/612731) and press the install button.
 4. Reload the Waze Map Editor. The **ពិនិត្យផ្លូវ** button appears above the map. Press **EN** for English.
+
+If you used an older version, your settings stay as they were.
+
+To install by hand, create a new script in Tampermonkey, delete everything there, paste the text of `road-check.user.js` and press Ctrl + S.
+
+### New in version 4
+
+- Name a road in English and Khmer from one place, with ideas for both.
+- Go through problems one by one with **Next**, or Alt + J.
+- 12 new checks, such as roads on top of each other, one-way roads with no way out, shortened names and speeds above Cambodian law.
+- A last look before you save, and a note for the reviewer in both languages.
+- Ready-to-paste requests for unlocking a road or getting help.
+- First steps, 14 lessons, 43 editor words and Cambodian speed rules, with search.
+- Cut a road at a click, or split a two-way road into two one-way roads.
+- Three text sizes.
 
 ### What it checks
 
@@ -40,39 +69,71 @@ Script ក្រៅផ្លូវការសម្រាប់ Waze Map Editor
 | --- | --- |
 | Road isn't joined | A free end within 15 m of another road (5 to 30 m in Settings) |
 | Road stands alone | Neither end is joined |
+| One-way road with no way in or out | Cars get in but not out, or can't get in |
 | All turns are blocked | No turn in or out at a junction |
-| Roads cross without a junction | Same height, no junction |
+| Direction isn't set | Neither two-way nor one-way |
+| Roads cross without a junction | Same elevation, no junction |
+| Two roads lie on each other | They leave one junction along the same line |
 | Street isn't set | No name, and None isn't chosen |
 | Loop has too few parts | Fewer than 3 parts |
+| Road folds back on itself | A very sharp turn back at one point |
 | Road is too short | Under 5 m |
 | Speed limit looks odd | Not a multiple of 5 km/h |
+| Speed limit is very high | Above 90 km/h, or above 120 km/h on a freeway or ramp |
+| Speed limit on one side only | A two-way road with one direction empty |
+| Unusual elevation | Above 5 or below -5 |
+| Khmer and English in one name | Both in the main name |
+| Main name is only in Khmer | No English main name |
+| Street name is shortened | Such as St. 271 |
+| Extra space or hidden character | In the road name |
+| Junction may not be needed | Two equal parts and no other road |
 
-A finding is a hint, not proof of a mistake.
+A finding is a hint, not proof of a mistake. If the road is fine, press **It's right** and it stays hidden. You can turn off any check in Settings.
 
 ### What it can change
 
 Only when you press a button, and only one road or one junction at a time:
 
-- set Street to None
+- set the English and Khmer names, or set Street to None
+- set the road type, speed limit or surface
 - allow all turns at a junction
-- set the road type, speed limit or surface of the road you selected
+- cut a road where you click, or cut a loop into 3 parts
+- split a two-way road into two one-way roads
 - switch your own editor from mph to km/h
 
-Each change stays unsaved in the editor until you save or send it. **Undo** takes it back. The script never draws or deletes roads, and it never approves or rejects suggestions.
+Each change stays unsaved in the editor until you save or send it. **Undo** takes it back. The script never deletes a road, never works through several roads with one press, and never approves or rejects suggestions.
 
 ### Other parts
 
 | Part | What it does |
 | --- | --- |
-| Colors | Colors the roads on screen with no name, no speed limit, a dead end or an unpaved surface |
-| Review | Lists the suggestions waiting in the area you have open |
-| Sent today | Counts your own suggestions today. It only knows the ones you have had open in this browser |
-| Guide | Short lessons in Khmer and English |
-| Keys | Alt + K opens the panel, Alt + N sets None on the selected road |
+| Colors | Shows roads with a problem, no name, no Khmer name, no speed limit, a dead end, an unpaved surface or a lock above your level |
+| Review | A last look before you save, a note for the reviewer, and the suggestions waiting in the area you have open |
+| Learn | First steps, lessons, editor words, Cambodian rules and keys |
+| My work | Counts the roads you saved with the script on, in this browser. It isn't Waze's official edit count |
+
+### Keys
+
+| Key | What it does |
+| --- | --- |
+| Alt + K | Open or close Road Check |
+| Alt + J | Next problem |
+| Alt + Shift + J | Previous problem |
+| Alt + N | Set None on the selected road |
+| Alt + C | Cut a road |
+
+### Where the Cambodian rules come from
+
+- **Speeds with no sign:** the sub-decree on vehicle speeds, 2015, Article 5. The school and expressway numbers come from other public guidance. Signs always come first.
+- **Road names:** a proposal by a Cambodian editor on the Waze forum, October 2026. It isn't an official rule.
+- **Lock levels:** a Cambodia community discussion in 2019. They aren't an official rule.
+- **Loops, short roads and drawing:** Wazeopedia, the Waze community's guide.
+
+If your community decides something different, please open an issue and we'll change it.
 
 ### Privacy
 
-It makes no network request and has no tracking. Your settings, quick buttons, the findings and suggestions you marked or looked at, and today's count stay in your browser.
+It makes no network request and has no tracking. Your settings, quick buttons, steps, counts and what you marked or looked at stay in your browser. A link to a forum opens only when you press it, and moving the map or opening Street View is done by the editor itself.
 
 ### Waze's rules
 
@@ -80,9 +141,13 @@ You are responsible for your own edits. Follow Waze's rules and your local commu
 
 ### Help improve it
 
-Corrections to the Khmer are welcome. All texts are in `ROAD_CHECK_TEXT` in `road-check.user.js`.
+Corrections to the Khmer are very welcome. All texts are in `ROAD_CHECK_TEXT` in `road-check.user.js`.
 
 Tests: `node --test tests/checks.test.cjs`, and `npm i jsdom` then `node --test tests/panel.test.cjs`.
+
+### Thanks
+
+To the authors of Waze Parallel Segments (J0N4S13, kid4rm90s), WME Segment Scissors (Christopher Wilkinson) and WME Validator (berestovskyy), whose scripts gave the ideas for the split, the cut and the map check. This script is written from scratch and holds none of their code.
 
 ## License
 
