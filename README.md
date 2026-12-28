@@ -4,13 +4,13 @@ An unofficial helper for the Waze Map Editor, in Khmer and English. It helps Khm
 
 Not made, approved or supported by Waze.
 
-**About version 4.1.0:** every check and button passes automatic tests in a stand-in for the editor. The new parts still need more use by signed-in editors in the real one, so try them in practice mode first and look over every change before you save or send it.
+**About version 4.2.0:** every check and button passes automatic tests in a stand-in for the editor. The new parts still need more use by signed-in editors in the real one, so try them in practice mode first and look over every change before you save or send it.
 
 ## ខ្មែរ
 
 ជំនួយក្រៅផ្លូវការសម្រាប់ Waze Map Editor។ វាជួយអ្នករកកំហុសលើផ្លូវ កែម្ដងមួយផ្លូវ ដាក់ឈ្មោះផ្លូវឱ្យត្រឹមត្រូវ និងរៀនម្ដងមួយជំហាន។ វាមិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។
 
-**អំពីកំណែ 4.1.0៖** ការពិនិត្យ និងប៊ូតុងទាំងអស់បានឆ្លងកាត់ការសាកល្បងស្វ័យប្រវត្តិ ក្នុងកម្មវិធីសាកល្បងដែលធ្វើត្រាប់តាមកម្មវិធីពិត។ មុខងារថ្មីៗនៅត្រូវការការសាកល្បងបន្ថែមក្នុងកម្មវិធីពិត។ សូមសាកវាក្នុង Practice mode មុនសិន ហើយពិនិត្យការកែនីមួយៗ មុនរក្សាទុក ឬផ្ញើ។
+**អំពីកំណែ 4.2.0៖** ការពិនិត្យ និងប៊ូតុងទាំងអស់បានឆ្លងកាត់ការសាកល្បងស្វ័យប្រវត្តិ ក្នុងកម្មវិធីសាកល្បងដែលធ្វើត្រាប់តាមកម្មវិធីពិត។ មុខងារថ្មីៗនៅត្រូវការការសាកល្បងបន្ថែមក្នុងកម្មវិធីពិត។ សូមសាកវាក្នុង Practice mode មុនសិន ហើយពិនិត្យការកែនីមួយៗ មុនរក្សាទុក ឬផ្ញើ។
 
 ### ដំឡើង
 
@@ -30,6 +30,7 @@ Not made, approved or supported by Waze.
 - **បញ្ហា៖** ពិនិត្យ 20 យ៉ាង ដូចជាផ្លូវមិនទាន់ភ្ជាប់ ការបត់ត្រូវបានបិទ ផ្លូវត្រួតគ្នា ឬឈ្មោះសរសេរកាត់។ ចុច **បន្ទាប់** ដើម្បីមើលម្ដងមួយ។
 - **កែផ្លូវ៖** ដាក់ឈ្មោះអង់គ្លេស និងខ្មែរ ប្ដូរប្រភេទ ល្បឿន និងផ្ទៃផ្លូវ កាត់ផ្លូវ ឬបំបែកជាផ្លូវឯកទិសពីរ។
 - **សាលា៖** សាលារដ្ឋ 242 កន្លែងជាប់ផ្លូវជាតិ។ មើលម្ដងមួយ មើលអ្វីដែល Waze មានរួចហើយ កត់ត្រាស្លាក និងល្បឿន រួចចម្លងសារសុំ School Zone។ បញ្ជីនេះមិនបញ្ជាក់ថាមានតំបន់សាលាទេ។
+- **សាលា 5 នៅភ្នំពេញ៖** ពិនិត្យម្ដងមួយទិស៖ ភស្តុតាង ស្លាក ល្បឿន ម៉ោង កន្លែងចាប់ផ្ដើម និងបញ្ចប់។ អ្វីដែលប្រភពនិយាយ បង្ហាញដាច់ដោយឡែក ហើយមិនទាន់ផ្ទៀងផ្ទាត់ទេ។
 - **ពណ៌៖** បង្ហាញផ្លូវដែលមានបញ្ហា គ្មានឈ្មោះ គ្មានឈ្មោះខ្មែរ គ្មានល្បឿនកំណត់ ផ្លូវទាល់ ផ្លូវដី ឬសោខ្ពស់ជាងកម្រិតអ្នក។
 - **សំណើ៖** ពិនិត្យម្ដងទៀតមុនរក្សាទុក សរសេរសារប្រាប់អ្នកពិនិត្យ និងមើលសំណើដែលរង់ចាំក្នុងតំបន់នេះ។
 - **រៀន៖** មេរៀនខ្លីៗ 14 ពាក្យក្នុងកម្មវិធី 43 ច្បាប់ល្បឿនកម្ពុជា និងគ្រាប់ចុចងាយៗ។ ស្វែងរកបានជាខ្មែរ ឬអង់គ្លេស។
@@ -52,6 +53,16 @@ Not made, approved or supported by Waze.
 If you used an older version, your settings stay as they were.
 
 To install by hand, create a new script in Tampermonkey, delete everything there, paste the text of `road-check.user.js` and press Ctrl + S.
+
+### New in version 4.2: five schools in Phnom Penh
+
+In the Schools tab, **Phnom Penh (5)** has five schools to check one direction at a time.
+
+- What sources say is shown apart, marked as not verified, with the page of the report and what is still unclear.
+- For each direction you record the evidence (seen on site, or from a picture), its day, the sign, speed, hours, start and end.
+- The request holds only what was seen on site. A direction that is known only from a picture is written as not checked.
+- The rough point of a school is only for finding it. It is refused as a start or an end.
+- Your records can be copied into a spreadsheet, one line for each direction.
 
 ### New in version 4.1: Schools
 
@@ -157,7 +168,7 @@ Corrections to the Khmer are very welcome. All texts are in `ROAD_CHECK_TEXT` in
 
 Tests: `node --test tests/checks.test.cjs`, and `npm i jsdom` then `node --test tests/panel.test.cjs`. With Playwright and its Chromium, `node tests/panel-in-browser.cjs` runs the same panel tests without jsdom.
 
-The list of schools sits between `SCHOOLS START` and `SCHOOLS END`. `tools/make_road_schools.py` in im4tta/wazekhbot makes it, so both projects hold the same list.
+The list of schools sits between `SCHOOLS START` and `SCHOOLS END`. `tools/make_road_schools.py` in im4tta/wazekhbot makes it, so both projects hold the same list. The five Phnom Penh schools sit between `PHNOM PENH START` and `PHNOM PENH END`, copied by `tools/copy_phnompenh.mjs` in the same project.
 
 ### Thanks
 

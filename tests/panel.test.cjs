@@ -62,7 +62,7 @@ async function open(options = {}) {
   }
   return ui;
 }
-const en = (more = {}) => ({ lang: 'en', scope: 'all', news: 4.1, startHide: true, ...more });
+const en = (more = {}) => ({ lang: 'en', scope: 'all', news: 4.2, startHide: true, ...more });
 const E = TEXT.en;
 
 test('every text, button name and lesson exists in both languages', () => {
@@ -108,7 +108,7 @@ test('settings from version 2.0.2 and 3.0.0 carry over, with a short note on wha
   await ui.press(E.newsOk);
   const now = ui.store();
   for (const [k, v] of Object.entries(old)) if (k !== 'sent') assert.deepEqual(now[k], v, k);
-  assert.equal(now.news, 4.1);
+  assert.equal(now.news, 4.2);
   assert.doesNotMatch(ui.text(), /New in version 4/);
 });
 
@@ -495,4 +495,77 @@ test('schools: broken answers from storage are dropped, good ones stay', async (
   assert.deepEqual([schools.nosuch, schools['12010816901'], scRoad], [undefined, undefined, '']);
   assert.deepEqual(schools['21090121004'], { sign: '', speed: null, spot: null, done: false, note: '' });
   assert.deepEqual(ui.errors, []);
+});
+
+test('Phnom Penh: claims stay apart, each direction has its own record, and a picture is never a request', async () => {
+  const ui = await open({ saved: en(), follow: true });
+  const k = (id) => ui.root.querySelector(`[data-k="${id}"]`);
+  const go = (lon, lat) => ui.editor.sdk.Map.setMapCenter({ lonLat: { lon, lat }, zoomLevel: 18 });
+  await ui.tab('schools');
+  await ui.press(k('sc-five'));
+  assert.match(ui.text(), /Schools: 5 · checked: 0/);
+  assert.equal(k('sc-road'), null, 'the filters belong to the long list');
+  await ui.press(k('sc-next'), 80);
+  assert.match(ui.text(), /Hun Sen Chak Angre School/);
+  assert.match(ui.text(), /What sources say \(not verified\).*Seen in a photo \(p\. 20\).*6:00-8:00/);
+  assert.match(ui.text(), /only for finding the school/);
+  assert.deepEqual(ui.store().zones || {}, {}, 'looking records nothing');
+  await ui.press(k('zp-picture'));
+  await ui.type('zp-day', '2026-04-06');
+  await ui.press(k('zp-no'));
+  assert.match(ui.text(), /Go and look before asking/);
+  assert.equal(k('zp-ask'), null);
+  await ui.press(k('zp-site'));
+  assert.equal(ui.store().zones.angre.a.sign, '', 'a visit starts from nothing');
+  await ui.press(k('zp-yes'));
+  await ui.press(k('zp-speed-30'));
+  await ui.type('zp-hours', '6:00-8:00, 11:00-13:00 school days');
+  await ui.press(k('zp-start'));
+  assert.match(ui.text(), new RegExp(E.scSpotSame));
+  await go(104.95, 11.55);
+  await ui.press(k('zp-start'));
+  assert.match(ui.text(), new RegExp(E.scSpotFar));
+  await go(104.93651, 11.51101);
+  await ui.press(k('zp-start'));
+  assert.equal(k('zp-ask'), null, 'the end is missing');
+  await ui.press(k('zp-end'));
+  assert.match(ui.text(), new RegExp(E.zpSame));
+  await go(104.93553, 11.51402);
+  await ui.press(k('zp-end'));
+  assert.equal(k('zp-done'), null, 'the other direction is open');
+  await ui.press(k('zp-ask'));
+  assert.match(ui.copied[0], /Going north: seen on site \d{4}-\d\d-\d\d\.\n- Speed on the sign: 30 km\/h\n- Hours on the sign: 6:00-8:00, 11:00-13:00 school days\n- Start: \S+lat=11\.51101&lon=104\.93651\S*\n- End: \S+lat=11\.51402/);
+  assert.match(ui.copied[0], /Going south: not checked on site yet/);
+  await ui.press(k('zp-dir-b'));
+  await ui.press(k('zp-site'));
+  await ui.press(k('zp-no'));
+  await ui.press(k('zp-done'));
+  assert.equal(ui.store().zones.angre.done, true);
+  assert.match(ui.text(), /checked: 1/);
+  await ui.press(k('zp-sheet'));
+  assert.equal(ui.copied[1].split('\n').length, 11);
+  assert.deepEqual(ui.store().schools, {}, 'the long list is untouched');
+  assert.equal(ui.editor.calls.filter(([c]) => c !== 'setMapCenter').length, 0, 'nothing in Waze was changed');
+  assert.deepEqual([ui.errors, ui.requests], [[], []]);
+  await ui.press(k('sc-best'));
+  assert.match(ui.text(), /Schools: 242/);
+});
+
+test('Phnom Penh: broken records are dropped, good ones stay, and all five show in both languages', async () => {
+  const good = { ev: 's', day: '2026-12-28', proof: '', sign: 'y', speed: 30, hours: '', start: [104.93, 11.51], end: 'x' };
+  for (const lang of ['km', 'en']) {
+    const ui = await open({ saved: en({ lang, zones: { angre: { a: good, b: { ev: 'zz' }, note: 5 }, nosuch: { a: good }, viet: 'x' } }), follow: true });
+    await ui.tab('schools');
+    await ui.press(ui.root.querySelector('[data-k="sc-five"]'));
+    for (let i = 0; i < 5; i++) {
+      await ui.press(ui.root.querySelector('[data-k="sc-next"]'), 60);
+      assert.doesNotMatch(ui.text(), /undefined|\[object|\{\w+\}|NaN|null/, `${lang} ${i}`);
+    }
+    assert.match(ui.text(), lang === 'en' ? /Uncertain: no source was found/ : /មិនច្បាស់៖ រកមិនឃើញប្រភព/);
+    await ui.press(ui.root.querySelector('[data-k="zp-site"]'));
+    const { zones } = ui.store();
+    assert.deepEqual(Object.keys(zones).sort(), ['angre', 'pochen']);
+    assert.deepEqual(zones.angre, { a: good, done: false, note: '' });
+    assert.deepEqual(ui.errors, []);
+  }
 });
