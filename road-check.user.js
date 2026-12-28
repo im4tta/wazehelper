@@ -2,7 +2,7 @@
 // @name         Road Check for Waze Map Editor (ពិនិត្យផ្លូវ)
 // @name:km      ពិនិត្យផ្លូវ សម្រាប់ Waze Map Editor
 // @namespace    https://github.com/im4tta
-// @version      4.0.0
+// @version      4.1.0
 // @description  Helps Khmer map editors find road mistakes, fix one road at a time, write road names in English and Khmer, and learn step by step. Khmer and English. It never saves or sends for you. Unofficial.
 // @description:km  ជួយអ្នកកែផែនទីខ្មែររកកំហុសលើផ្លូវ កែម្ដងមួយផ្លូវ ដាក់ឈ្មោះផ្លូវជាអង់គ្លេស និងខ្មែរ ហើយរៀនម្ដងមួយជំហាន។ មានភាសាខ្មែរ និងអង់គ្លេស។ មិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។ មិនមែនជាកម្មវិធីផ្លូវការរបស់ Waze ទេ។
 // @author       Meta (Neural Collective)
@@ -27,6 +27,8 @@
  *   - teaches: first steps, short lessons, editor words and Cambodian rules, in Khmer and English
  *   - gives you one last look before you save, and writes a note for the reviewer that you can copy
  *   - lists the suggestions that wait for review in the area you have open
+ *   - lists public schools beside national roads to look at, and what Waze already has near each one.
+ *     The list is inside this file. It never says that a school zone exists, and it can't add one
  *
  * What it changes, and only when you press a button
  *   - one road at a time: its names, Street to None, road type, speed limit, unpaved
@@ -45,7 +47,8 @@
  *
  * Thanks to the authors of Waze Parallel Segments (J0N4S13, kid4rm90s), WME Segment Scissors
  * (Christopher Wilkinson) and WME Validator (berestovskyy) for the ideas behind the split,
- * the cut and the map check. This script is written from scratch and holds none of their code.
+ * the cut and the map check, and to Sovichet Tep (WME Cambodia Open Data) for the idea of open data
+ * beside the map. This script is written from scratch and holds none of their code.
  */
 
 /* ------------------------------------------------------------------ */
@@ -623,8 +626,316 @@ const RoadCheckCore = (() => {
   }
   const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-  return { tidyName, scriptOf, writeInFull, khmerFor, englishFor, splitName, toKhmerDigits, lockOf, workOf, dayKey, check, pick, sentToday, carriageways, pointAlong, metresOf, cutAt, projector, nearestOnLine, segmentIntersection, DEFAULTS, ORDER };
+  /* ---- schools: a list of places to look at ---- */
+  /** The rows of ROAD_CHECK_SCHOOLS as objects. The order of the list is kept in `no`. */
+  const schoolsOf = ({ provinces, rows }) => rows.map(([key, road, km, en, levels, province, district, lat, lon, unsure], i) => ({
+    key, road, km, en, levels: [...levels], province, district, lat, lon, unsure: unsure === 1, no: i + 1, where: { km: `${district}, ${provinces[province][0]}`, en: `${district}, ${provinces[province][1]}` },
+  }));
+
+  const metresApart = (a, b) => Math.hypot(...projector(a.lon, a.lat).to([b.lon, b.lat]));
+
+  /** What someone recorded about a school: '' nothing, 'part', 'sign', 'none' (no sign) or 'done' (in Waze now). */
+  function schoolStatus(answer) {
+    if (!answer) return '';
+    if (answer.done) return 'done';
+    if (answer.sign === 'n') return 'none';
+    return answer.sign === 'y' && answer.speed != null && answer.spot ? 'sign' : answer.sign || answer.spot || answer.note ? 'part' : '';
+  }
+
+  /** @param {object} want {road, province, todo, query, answers, from: {lon, lat} puts the nearest first} */
+  function pickSchools(schools, { road = '', province = '', todo = false, query = '', answers = {}, from = null } = {}) {
+    const wanted = tidyName(query).toLowerCase().split(' ').filter(Boolean);
+    const list = schools.filter((x) => (!road || x.road === road) && (!province || x.province === province)
+      && (!todo || ['', 'part'].includes(schoolStatus(answers[x.key])))
+      && wanted.every((w) => `${x.km} ${x.en} ${x.where.km} ${x.where.en}`.toLowerCase().includes(w)));
+    if (!from) return list;
+    return list.map((x) => [metresApart(from, x), x]).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+  }
+
+  /** School places and school zones that the editor has loaded near a school, nearest first. */
+  function aroundSchool(school, venues, hazards) {
+    const near = (x) => {
+      const g = x?.geometry;
+      const points = g?.type === 'Point' ? [g.coordinates] : g?.type === 'Polygon' ? g.coordinates[0] : [];
+      if (!points.length) return Infinity;
+      const middle = [0, 1].map((k) => points.reduce((sum, q) => sum + q[k], 0) / points.length);
+      return Math.min(...[...points, middle].map(([lon, lat]) => metresApart(school, { lon, lat })));
+    };
+    const within = (list, metres) => list.map((x) => ({ name: x.name || '', speed: x.speedLimit ?? null, metres: near(x) })).filter((x) => x.metres <= metres).sort((a, b) => a.metres - b.metres);
+    return { places: within(venues.filter((v) => (v?.categories || []).includes('SCHOOL')), 300), zones: within(hazards.filter((h) => h?.type === 'SCHOOL_ZONE'), 500) };
+  }
+
+  /** Three columns for every school in list order, to paste beside the list in a spreadsheet: sign, in Waze, notes. */
+  function schoolSheet(schools, answers) {
+    return schools.map(({ key }) => {
+      const a = answers[key];
+      if (!a) return '\t\t';
+      const sign = a.sign === 'n' ? 'No sign' : a.sign === 'y' ? `Sign${a.speed ? `, ${a.speed} km/h` : a.speed === 0 ? ', no speed' : ''}` : '';
+      // A spreadsheet would read a note that starts with one of these as a formula
+      return [sign, a.done ? 'Yes' : '', String(a.note || '').replace(/\s+/g, ' ').trim().replace(/^[=+@-]/, "'$&")].join('\t');
+    }).join('\n');
+  }
+
+  return { schoolsOf, metresApart, schoolStatus, pickSchools, aroundSchool, schoolSheet, tidyName, scriptOf, writeInFull, khmerFor, englishFor, splitName, toKhmerDigits, lockOf, workOf, dayKey, check, pick, sentToday, carriageways, pointAlong, metresOf, cutAt, projector, nearestOnLine, segmentIntersection, DEFAULTS, ORDER };
 })();
+
+/* SCHOOLS START */
+// Public schools beside Cambodia's national roads: where to look, not what to draw.
+// Names, districts and codes: Ministry of Education school list (EMIS), 2025-2026.
+// Points on the road: made with OpenStreetMap data, © OpenStreetMap contributors,
+// Open Database License (ODbL) 1.0. This list is offered under the same license.
+// It does not say that a school zone or a speed limit exists. Don't copy the points
+// into Waze. Generated by tools/make_road_schools.py in im4tta/wazekhbot.
+const ROAD_CHECK_SCHOOLS = {
+  provinces: {"srp": ["ខេត្តសៀមរាប", "Siem Reap"], "pnh": ["រាជធានីភ្នំពេញ", "Phnom Penh"], "tko": ["ខេត្តតាកែវ", "Takeo"], "kcm": ["ខេត្តកំពង់ចាម", "Kampong Cham"], "kth": ["ខេត្តកំពង់ធំ", "Kampong Thom"], "svr": ["ខេត្តស្វាយរៀង", "Svay Rieng"], "shv": ["ខេត្តព្រះសីហនុ", "Preah Sihanouk"], "pvg": ["ខេត្តព្រៃវែង", "Prey Veng"], "kdl": ["ខេត្តកណ្ដាល", "Kandal"], "btb": ["ខេត្តបាត់ដំបង", "Battambang"], "tbk": ["ខេត្តត្បូងឃ្មុំ", "Tboung Khmum"], "kch": ["ខេត្តកំពង់ឆ្នាំង", "Kampong Chhnang"], "kpt": ["ខេត្តកំពត", "Kampot"], "ksp": ["ខេត្តកំពង់ស្ពឺ", "Kampong Speu"], "pst": ["ខេត្តពោធិ៍សាត់", "Pursat"], "omc": ["ខេត្តឧត្ដរមានជ័យ", "Oddar Meanchey"], "bmc": ["ខេត្តបន្ទាយមានជ័យ", "Banteay Meanchey"], "kkg": ["ខេត្តកោះកុង", "Koh Kong"], "pvh": ["ខេត្តព្រះវិហារ", "Preah Vihear"], "rtk": ["ខេត្តរតនគិរី", "Ratanakiri"]},
+  // [Ministry code, national road, Khmer, English, levels (Primary, Secondary, High), province, district, lat, lon, make sure which school it is]
+  // The best ones to visit come first.
+  rows: [
+    ["17071002901", "6", "វិទ្យាល័យ ចំណេះទូទៅ និងបច្ចេកទេសពួក", "Puok High School", "H", "srp", "Puok", 13.4356, 103.7398, 0],
+    ["12010816901", "1", "វិទ្យាល័យ បឹងត្របែក", "Boeung Trabek High School", "H", "pnh", "Chamkar Morn", 11.5338, 104.924, 0],
+    ["21090121004", "3", "សាលាបឋមសិក្សា អង្គតាសោម + វិទ្យាល័យ សម្តេចអគ្គមហាសេនាបតីតេជោ ហ៊ុន សែន អង្គតាសោម", "Ang Ta Som Primary School + Samdech Techo Hun Sen Ang Ta Som High School", "PH", "tko", "Tramkak", 11.0063, 104.6709, 0],
+    ["03030804901", "6", "វិទ្យាល័យ ហ៊ុន សែន ស្គន់", "Hun Sen Skun High School", "H", "kcm", "Cheung Prey", 12.0541, 105.0603, 0],
+    ["21021102029", "3", "សាលាបឋមសិក្សា ត្រាំខ្នារ + វិទ្យាល័យ សុខអាន ត្រាំខ្នារ", "Tram Khnar Primary School + Sok An Tram Khnar High School", "PH", "tko", "Bati", 11.2958, 104.7064, 0],
+    ["12020704019", "3", "សាលាបឋមសិក្សា ពងទឹក + វិទ្យាល័យ ពងទឹក", "Porng Teuk Primary School + Porng Teuk High School", "PH", "pnh", "Dangkor", 11.4664, 104.814, 1],
+    ["06010212902", "6", "វិទ្យាល័យ ជា ស៊ីម កំពង់ថ្ម", "Chea Sim Kampong Thmar High School", "H", "kth", "Baray", 12.4875, 105.1211, 0],
+    ["21070515704", "3", "អនុវិទ្យាល័យ អង្គជុំ", "Ang Chum Secondary School", "S", "tko", "Samrong", 11.196, 104.6912, 0],
+    ["20080203902", "1", "វិទ្យាល័យ ចំណេះទូទៅនិងបច្ចេកទេសបាវិត", "Bavet General and Technical High School", "H", "svr", "Bavet", 11.065, 106.1401, 0],
+    ["03060913901", "7", "វិទ្យាល័យ សម្តេចជួនណាត", "Samdech Chuon Nat High School", "H", "kcm", "Kampong Siem", 12.0302, 105.4083, 0],
+    ["17101002902", "6", "វិទ្យាល័យ សម្ដេចឳ", "Samdech Euv High School", "H", "srp", "Siemreap", 13.3885, 103.815, 0],
+    ["18021402023", "4", "សាលាបឋមសិក្សា ហ៊ុនសែន វាលរេញ + វិទ្យាល័យ ហ៊ុនសែន វាលរេញ", "Hun Sen Veal Renh Primary School + Hun Sen Veal Renh High School", "PH", "shv", "Prey Nup", 10.7128, 103.8172, 0],
+    ["12031005904", "5", "វិទ្យាល័យ ហ៊ុន សែន ប៊ុន រ៉ានី វត្តភ្នំ", "Hun Sen Bun Rany Wat Phnom High School", "H", "pnh", "Daun Penh", 11.5855, 104.9179, 0],
+    ["03030804029", "6", "សាលាបឋមសិក្សា ស្គន់", "Skun Primary School", "P", "kcm", "Cheung Prey", 12.0544, 105.0623, 0],
+    ["14020407702", "8", "អនុវិទ្យាល័យ សម្ដេចឪ", "Samdech Euv Secondary School", "S", "pvg", "Kamchay Mear", 11.6255, 105.7583, 0],
+    ["14020604023", "8", "សាលាបឋមសិក្សា ស្មោង + អនុវិទ្យាល័យ ស្មោង", "Smaung Primary School + Smong Secondary School", "PS", "pvg", "Kamchay Mear", 11.5529, 105.6209, 0],
+    ["17090608022", "6", "សាលាបឋមសិក្សា ស្វាយធំ + វិទ្យាល័យ ហ៊ុន សែន ស្វាយធំ", "Svay Thom Primary School + Hun Sen Svay Thom High School", "PH", "srp", "Prasat Bakorng", 13.3537, 103.9197, 0],
+    ["12101303027", "6", "សាលាបឋមសិក្សា ចំបក់មាស + អនុវិទ្យាល័យ ចំបក់មាស", "Chambak Meas Primary School + Chambak Meas Secondary School", "PS", "pnh", "Chroy Changvar", 11.7086, 104.9458, 0],
+    ["08020603019", "1", "សាលាបឋមសិក្សា ហ៊ុន សែន ស្លាកែត", "Hun Sen Slaket Primary School", "P", "kdl", "Kean Svay", 11.5045, 105.0626, 0],
+    ["03060102713", "7", "អនុវិទ្យាល័យ អង្គរ", "Angkor Secondary School", "S", "kcm", "Kampong Siem", 12.0015, 105.4428, 0],
+    ["08011602902", "2", "វិទ្យាល័យ ព្រែកស្លែង", "Prek Sleng High School", "H", "kdl", "Kandal Stung", 11.3771, 104.8641, 0],
+    ["08012201703", "2", "អនុវិទ្យាល័យ សៀមរាប", "Siemreap Secondary School", "S", "kdl", "Kandal Stung", 11.3996, 104.8638, 0],
+    ["02060306031", "5", "សាលាបឋមសិក្សា កាឡោមភ្លុក + វិទ្យាល័យ កាឡោមភ្លុក", "Kalom Phlouk Primary School + Kalom Phlouk High School", "PH", "btb", "Maung Russey", 12.7127, 103.5496, 0],
+    ["18021203025", "3", "សាលាបឋមសិក្សា ព្រែកសង្កែ", "Prek Sangke Primary School", "P", "shv", "Prey Nup", 10.6446, 103.9134, 0],
+    ["03030609019", "6", "សាលាបឋមសិក្សា ហ៊ុន សែន សំពងជ័យ + វិទ្យាល័យ ហ៊ុន សែន សំពងជ័យ", "Hun Sen Samporng Chey Primary School + Hun Sen Samporng Chey High School", "PH", "kcm", "Cheung Prey", 12.1871, 105.1265, 0],
+    ["21080206007", "2", "សាលាបឋមសិក្សា អង្គមេត្រី + អនុវិទ្យាល័យ អង្គមេត្រី", "Ang Metrei Primary School + Ang Metrei Secondary School", "PS", "tko", "Daunkeo", 11.0373, 104.7604, 0],
+    ["12130201903", "1", "វិទ្យាល័យ ព្រះយុគន្ធរ", "Preah Yukunthor High School", "H", "pnh", "Boeng Keng Kang", 11.5553, 104.9206, 0],
+    ["20070306010", "1", "សាលាបឋមសិក្សា ម៉ឹង សំផន", "Moeung Samphan Primary School", "P", "svr", "Svay Teap", 11.036, 105.9355, 0],
+    ["20060105901", "1", "វិទ្យាល័យ ស្វាយរៀង", "Svay Rieng High School", "H", "svr", "Svay Rieng", 11.0883, 105.8037, 0],
+    ["06030902901", "6", "វិទ្យាល័យ កំពង់ធំ", "Kampong Thom High School", "H", "kth", "Stung Sen", 12.73, 104.8919, 0],
+    ["25100805901", "7", "វិទ្យាល័យ ប៊ុន រ៉ានី ហ៊ុន សែន មេមត់", "Bun Rany Hun Sen Memot High School", "H", "tbk", "Memot", 11.829, 106.1726, 0],
+    ["02060107701", "5", "អនុវិទ្យាល័យ មោងឫស្សី + វិទ្យាល័យ មោងឫស្សី", "Maung Russey Secondary School + Maung Russey High School", "SH", "btb", "Maung Russey", 12.7827, 103.4426, 0],
+    ["06010801705", "6", "អនុវិទ្យាល័យ ហ៊ុនសែន ទួលដំណាក់", "Hun Sen Tuol Damnak Secondary School", "S", "kth", "Baray", 12.4494, 105.1063, 0],
+    ["21100601018", "2", "សាលាបឋមសិក្សា ព្រៃសណ្ដែក", "Prey Sandek Primary School", "P", "tko", "Traing", 10.8988, 104.784, 0],
+    ["08020302901", "1", "វិទ្យាល័យ ជ័យវរ្ម័នទី៧", "Jayavarman 7 High School", "H", "kdl", "Kean Svay", 11.4987, 105.0848, 0],
+    ["14030701053", "1", "សាលាបឋមសិក្សា ទួលរកា + វិទ្យាល័យ ប៊ុន រ៉ានី ហ៊ុន សែន កំពង់ត្របែក", "Tuol Roka Primary School + Bun Rany Hun Sen Kampong Trabek High School", "PH", "pvg", "Kampong Trabek", 11.1467, 105.4702, 0],
+    ["03130317905", "7", "វិទ្យាល័យ ហ៊ុន សែន ព្រៃទទឹង", "Hun Sen Prey Toteung High School", "H", "kcm", "Prey Chhor", 12.058, 105.2515, 0],
+    ["14080102902", "8", "វិទ្យាល័យ ហ៊ុន សែន កំពង់ពពិល", "Hun Sen Kampong Popil High School", "H", "pvg", "Pearaing", 11.6561, 105.1391, 0],
+    ["21020104901", "2", "វិទ្យាល័យ ប៊ុនរ៉ានីហ៊ុនសែនបាទី", "Bun Rany Hun Sen Bati High School", "H", "tko", "Bati", 11.2354, 104.8092, 0],
+    ["04050601903", "5", "វិទ្យាល័យ ចំណេះទូទៅ និងបច្ចេកទេសព្រះបាទសម្ដេចព្រះបរមនាថ នរោត្ដម សីហមុនី", "Preah Bat Samdech Preah Boromneath Norodom Sihamoni General and Technical High School", "H", "kch", "Kampong Tralach", 11.9424, 104.7153, 0],
+    ["04061104029", "53", "សាលាបឋមសិក្សា គីរីសុវណ្ណវង្ស + អនុវិទ្យាល័យ គិរីសុវណ្ណវង្ស", "Kiri Sovann Vong Primary School + Kiri Sovann Vong Secondary School", "PS", "kch", "Rolea Pa-ir", 12.2301, 104.6423, 0],
+    ["14020601901", "8", "វិទ្យាល័យ ហ៊ុន សែន កំចាយមារ", "Kamchay Mear High School", "H", "pvg", "Kamchay Mear", 11.5696, 105.6558, 0],
+    ["03130820901", "7", "វិទ្យាល័យ នរណឫទ្ធិ គន្ធបុប្ផា", "Norodom Ranariddh Kunthakbopha High School", "H", "kcm", "Prey Chhor", 12.0551, 105.2789, 0],
+    ["14090501018", "1", "សាលាបឋមសិក្សា ព្រះជីវ៍ធំ", "Preah Chi Thom Primary School", "P", "pvg", "Preah Sdech", 11.2186, 105.346, 0],
+    ["08021103036", "1", "សាលាបឋមសិក្សា សំរោងធំ + វិទ្យាល័យ សាន់នីវូសំរោងធំ", "Samrong Thom Primary School + Sun Niwu Samrong Thom High School", "PH", "kdl", "Kean Svay", 11.4178, 105.2162, 0],
+    ["03010102901", "6", "វិទ្យាល័យ ហ៊ុន សែន បាធាយ", "Hun Sen Batheay High School", "H", "kcm", "Batheay", 11.9866, 104.9417, 0],
+    ["14020407016", "8", "សាលាបឋមសិក្សា ក្របៅចាស់", "Krabao Chas Primary School", "P", "pvg", "Kamchay Mear", 11.6254, 105.7584, 0],
+    ["06091409903", "6", "វិទ្យាល័យ ហ៊ុន សែន តាំងគោក", "Hun Sen Taing Kauk High School", "H", "kth", "Taing Kauk", 12.2347, 105.124, 0],
+    ["21100309902", "2", "វិទ្យាល័យ វីទ្យាល័យ សុខ អាន ថ្នល់បំបែក", "Sok An Thnal Bambek High School", "H", "tko", "Traing", 10.8101, 104.8072, 0],
+    ["17040312901", "6", "វិទ្យាល័យ កំពង់ក្តី", "Kampong Kdei High School", "H", "srp", "Chi Kreng", 13.1059, 104.3602, 0],
+    ["08091003905", "5", "វិទ្យាល័យ ហ៊ុន សែន ព្រែកតាទែន", "Hun Sen Prek Ta Ten High School", "H", "kdl", "Ponhea Leu", 11.7387, 104.8289, 0],
+    ["14100204005", "8", "សាលាបឋមសិក្សា ស្វាយបូព្រឹក្ស", "Svay Bo Preuk Primary School", "P", "pvg", "Svay Antor", 11.5867, 105.4697, 0],
+    ["17070512014", "6", "សាលាបឋមសិក្សា សម្តេចក្រុមព្រះនរោត្តមរណឫទ្ធិ", "Samdech Krom Preah Norodom Ranariddh Primary School", "P", "srp", "Puok", 13.4299, 103.749, 0],
+    ["08020102706", "1", "អនុវិទ្យាល័យ បន្ទាយដែក", "Banteay Dek Secondary School", "S", "kdl", "Kean Svay", 11.4674, 105.145, 0],
+    ["12090523040", "4", "សាលាបឋមសិក្សា អូដឹម", "O Deum Primary School", "P", "pnh", "Po Senchey", 11.5298, 104.8032, 0],
+    ["08120902018", "21B", "សាលាបឋមសិក្សា ព្រែកជ្រៃ + អនុវិទ្យាល័យ ព្រែកជ្រៃ", "Prek Chrey Primary School + Prek Chrey Secondary School", "PS", "kdl", "Sampeuv Poun", 10.967, 105.1042, 0],
+    ["17101202045", "6", "សាលាបឋមសិក្សា សៀងណាំសណ្តាន់", "Sieng Nam Sandann Primary School", "P", "srp", "Siemreap", 13.397, 103.8012, 0],
+    ["18020404006", "4", "សាលាបឋមសិក្សា ហ៊ុន សែន ត្រពាំងគា", "Hun Sen Trapaing Kea Primary School", "P", "shv", "Prey Nup", 10.7819, 103.807, 0],
+    ["17100209008", "6", "សាលាបឋមសិក្សា គោកប៉ាទ្រី", "Kauk Patry Primary School", "P", "srp", "Siemreap", 13.378, 103.8321, 0],
+    ["08070304901", "6", "វិទ្យាល័យ សម្តេចអគ្គមហាធម្មពោធិសាល ជា ស៊ីម ព្រែកអញ្ចាញ", "Chea Sim Prek Anhchanh High School", "H", "kdl", "Muk Kampoul", 11.7386, 104.9786, 0],
+    ["21070722023", "2", "សាលាបឋមសិក្សា ប៊ុនរ៉ានី ហ៊ុនសែន នាងខ្មៅ", "Bun Rany Hun Sen Neang Khmao Primary School", "P", "tko", "Samrong", 11.1944, 104.7845, 0],
+    ["17101203046", "6", "សាលាបឋមសិក្សា ជ័យ", "Chey Primary School", "P", "srp", "Siemreap", 13.4082, 103.783, 0],
+    ["17070501011", "6", "សាលាបឋមសិក្សា ខ្នាត + អនុវិទ្យាល័យ ខ្នាត", "Khnat Primary School + Khnat Secondary School", "PS", "srp", "Puok", 13.4184, 103.7677, 0],
+    ["21040202005", "2", "សាលាបឋមសិក្សា សុខ អាន ទន្លាប់", "Sok An Tunloap Primary School", "P", "tko", "Kirivong", 10.6458, 104.874, 0],
+    ["04050503024", "5", "សាលាបឋមសិក្សា ផ្សារត្រាច", "Phsar Trach Primary School", "P", "kch", "Kampong Tralach", 11.8453, 104.7232, 0],
+    ["12120504703", "5", "អនុវិទ្យាល័យ ព្រែកព្នៅ", "Prek Pneuv Secondary School", "S", "pnh", "Prek Pnov", 11.6599, 104.8629, 0],
+    ["12111001023", "1", "សាលាបឋមសិក្សា ព្រែកឯង", "Prek Eng Primary School", "P", "pnh", "Chbar Ampov", 11.5331, 104.9842, 0],
+    ["25160601021", "7", "សាលាបឋមសិក្សា ទួលវិហារ", "Tuol Vihear Primary School", "P", "tbk", "Tbaung Khmum", 11.9568, 105.5314, 0],
+    ["17100209708", "6", "អនុវិទ្យាល័យ សម្តេចតេជោ ហ៊ុន សែន គ្រួស", "Hun Sen Kruos Secondary School", "S", "srp", "Siemreap", 13.3728, 103.8405, 0],
+    ["18060303003", "4", "សាលាបឋមសិក្សា មិត្តភាពព្រះសីហនុ ជាំង ស៊ូ + អនុវិទ្យាល័យ បិតត្រាងមិត្តភាពព្រះសីហនុជាំងស៊ូ", "Bet Trang Primary School + Bet Trang Secondary School", "PS", "shv", "Kampong Sorm", 10.6019, 103.6232, 0],
+    ["08031305034", "8", "សាលាបឋមសិក្សា ព្រៃធំ", "Prey Thom Primary School", "P", "kdl", "Khsach Kandal", 11.6677, 105.08, 0],
+    ["07080401007", "3", "សាលាបឋមសិក្សា ហ៊ុន សែន១មករា", "Hun Sen 1 Makara Primary School", "P", "kpt", "Kampot", 10.612, 104.1719, 0],
+    ["12061203002", "5", "សាលាបឋមសិក្សា តេជោហ៊ុនសែនច្រាំងចម្រេះ", "Techo Hun Sen Chraing Chamres Primary School", "P", "pnh", "Russey Keo", 11.6339, 104.8975, 0],
+    ["12080309903", "4", "វិទ្យាល័យ ហ៊ុនសែនបូរី១០០ខ្នង", "Hun Sen Borey 100 Khnang High School", "H", "pnh", "Sen Sok", 11.5629, 104.8679, 0],
+    ["12031002007", "5", "សាលាបឋមសិក្សា កូលាបទី១", "Kolap 1 Primary School", "P", "pnh", "Daun Penh", 11.5858, 104.919, 1],
+    ["08110202002", "2", "សាលាបឋមសិក្សា ហ៊ុន សែន ព្រែកឬស្សី", "Samdech Hun Sen Prek Russey Primary School", "P", "kdl", "Takhmao", 11.469, 104.936, 0],
+    ["02060806038", "5", "សាលាបឋមសិក្សា ស្ទឹងចក", "Stung Chak Primary School", "P", "btb", "Maung Russey", 12.8537, 103.3902, 0],
+    ["08031401038", "8", "សាលាបឋមសិក្សា សាកាម៉ូតុព្រៃបាំង", "Prey Baing Primary School", "P", "kdl", "Khsach Kandal", 11.6732, 105.1125, 0],
+    ["17101002034", "6", "សាលាបឋមសិក្សា ភូមិថ្នល់", "Phoum Thnal Primary School", "P", "srp", "Siemreap", 13.3869, 103.8175, 1],
+    ["12020710020", "3", "សាលាបឋមសិក្សា ត្រពាំងសាលា + អនុវិទ្យាល័យ ត្រពាំងសាលា", "Trapaing Sala Primary School + Trapaing Sala Secondary School", "PS", "pnh", "Dangkor", 11.4953, 104.8359, 0],
+    ["12120504012", "5", "សាលាបឋមសិក្សា ព្រែកព្នៅ", "Prek Phnov Primary School", "P", "pnh", "Prek Pnov", 11.6585, 104.8638, 0],
+    ["12110501008", "1", "សាលាបឋមសិក្សា ច្បារអំពៅ១", "Chbar Ampeuv 1 Primary School", "P", "pnh", "Chbar Ampov", 11.5318, 104.9374, 0],
+    ["12120601014", "5", "សាលាបឋមសិក្សា វត្តគ្រួស", "Wat Kruos Primary School", "P", "pnh", "Prek Pneuv", 11.7024, 104.8391, 0],
+    ["08110401902", "2", "វិទ្យាល័យ ហ៊ុន សែន សេរីភាព", "Hun Sen Serei Pheap High School", "H", "kdl", "Takhmao", 11.4814, 104.9465, 0],
+    ["17070102039", "6", "សាលាបឋមសិក្សា សសរស្ដម្ភ", "Sasarsdam Primary School", "P", "srp", "Puok", 13.5027, 103.6128, 0],
+    ["05020311009", "4", "សាលាបឋមសិក្សា រកាធំ", "Roka Thom Primary School", "P", "ksp", "Chbar Morn", 11.4677, 104.5326, 1],
+    ["15040102902", "55", "វិទ្យាល័យ ហ៊ុន សែន បាក់ចិញ្ចៀន", "Hun Sen Bak Chenhchean High School", "H", "pst", "Phnom Kravanh", 12.4594, 103.785, 0],
+    ["14130304902", "11", "វិទ្យាល័យ ហ៊ុនសែន កំពង់លាវ", "Hun Sen Kampong Leav High School", "H", "pvg", "Prey Veng", 11.4971, 105.3392, 0],
+    ["15030311902", "5", "វិទ្យាល័យ ហ៊ុនសែន ១០មករាបឹងកន្ទួត", "Hun Sen 10 Makara Bengkhon Thuot High School", "H", "pst", "Krakor", 12.5277, 104.0807, 0],
+    ["12090520901", "4", "វិទ្យាល័យ ចំណេះទូទៅនិងបច្ចេកទេសហ៊ុនសែនជម្ពូវ័ន", "Hun Sen Chumpou Voan High School", "H", "pnh", "Po Senchey", 11.533, 104.8206, 1],
+    ["21090707902", "3", "វិទ្យាល័យ សុខអាន១ឧសភា", "1 Ousaphea High School", "H", "tko", "Tramkak", 11.0284, 104.675, 0],
+    ["24020411058", "58", "សាលាបឋមសិក្សា តាមន្តសែនជ័យ", "Ta Mun Sen Chey Primary School", "P", "omc", "Banteay Ampil", 14.327, 103.2664, 0],
+    ["14070501901", "11", "វិទ្យាល័យ ហ៊ុន សែន ពាមរក៍", "Hun Sen Peam Ro High School", "H", "pvg", "Peam Ror", 11.3092, 105.2813, 0],
+    ["01080706027", "56", "សាលាបឋមសិក្សា ទ្រាស + អនុវិទ្យាល័យ ហ៊ុនសែនទ្រាស", "Treas Primary School + Hun Sen Treas Secondary School", "PS", "bmc", "Svay Chek", 13.8518, 102.9966, 0],
+    ["05051017904", "44", "វិទ្យាល័យ វាលពង់", "Veal Pong High School", "H", "ksp", "Oudong Mea Chey", 11.7764, 104.6605, 0],
+    ["08110403901", "21", "វិទ្យាល័យ ហ៊ុន សែន តាខ្មៅ", "Hun Sen Takhmao High School", "H", "kdl", "Takhmao", 11.4668, 104.9527, 0],
+    ["08100802901", "21", "វិទ្យាល័យ ហ៊ុន សែន ស្អាង", "Hun Sen Sa-ang High School", "H", "kdl", "Sa-ang", 11.3578, 105.0077, 0],
+    ["21040202901", "2", "វិទ្យាល័យ សុខ អាន ទន្លាប់", "SOK AN Tunloap High School", "H", "tko", "Kirivong", 10.6418, 104.8766, 1],
+    ["15010505902", "5", "វិទ្យាល័យ អូរតាប៉ោង", "O Ta Pong High School", "H", "pst", "Bakan", 12.6575, 103.6771, 0],
+    ["14090701901", "1", "វិទ្យាល័យ ហ៊ុន សែន តាគោក", "Hun Sen Ta Kauk High School", "H", "pvg", "Preah Sdech", 11.1839, 105.3888, 0],
+    ["20060702902", "1", "វិទ្យាល័យ ហ៊ុន សែន ចេក", "Hun Sen Chek High School", "H", "svr", "Svay Rieng", 11.0954, 105.779, 0],
+    ["24020202014", "56", "សាលាបឋមសិក្សា ទទឹងថ្ងៃ", "Toteung Thgnai Primary School", "P", "omc", "Banteay Ampil", 14.1374, 103.3297, 0],
+    ["01050202004", "5", "សាលាបឋមសិក្សា វាំងមួង", "Vaing Muong Primary School", "P", "bmc", "O Chreuv", 13.6077, 102.7757, 0],
+    ["24020115026", "56", "សាលាបឋមសិក្សា គោកឪឡោក + អនុវិទ្យាល័យ គោកឪឡោក", "Kauk Euvloak Primary School + Kauk Euvloak Secondary School", "PS", "omc", "Banteay Ampil", 14.1326, 103.1583, 0],
+    ["01100107006", "5", "សាលាបឋមសិក្សា ស្រះត្រាច", "Sras Trach Primary School", "P", "bmc", "Poipet", 13.6145, 102.7481, 0],
+    ["01100106005", "5", "សាលាបឋមសិក្សា និមិត្ត២", "Nimith 2 Primary School", "P", "bmc", "Poipet", 13.6114, 102.7609, 0],
+    ["01060401017", "56", "សាលាបឋមសិក្សា ម្កាក់", "Makak Primary School", "P", "bmc", "Serei Sophoan", 13.6683, 102.9597, 0],
+    ["12090520005", "4", "សាលាបឋមសិក្សា ជម្ពូវ័ន", "Chumpou Voan Primary School", "P", "pnh", "Po Senchey", 11.5324, 104.817, 1],
+    ["05071502043", "4", "សាលាបឋមសិក្សា វល្លិស", "Vor Sar Primary School", "P", "ksp", "Samrong Torng", 11.4754, 104.5807, 0],
+    ["08121002903", "21", "វិទ្យាល័យ ហ៊ុន សែនព្រែកស្ដី", "Prek Sdei High School", "H", "kdl", "Sampeuv Poun", 11.0987, 105.0564, 0],
+    ["06030902025", "6", "សាលាបឋមសិក្សា អនុវត្ត ហ៊ុន សែន អាចារ្យលាក់", "Aknouwat Hun Sen Achar Leak Primary School", "P", "kth", "Stung Sen", 12.7299, 104.8918, 1],
+    ["08041111024", "21", "សាលាបឋមសិក្សា វេឡុវ័ន", "Velovoan Primary School", "P", "kdl", "Koh Thom", 11.1125, 105.0565, 0],
+    ["08041108901", "21", "វិទ្យាល័យ ហ៊ុន សែន កោះធំ", "Hun Sen Koh Thom High School", "H", "kdl", "Koh Thom", 11.1291, 105.0568, 0],
+    ["05071501042", "4", "សាលាបឋមសិក្សា ចំបក់", "Chambak Primary School", "P", "ksp", "Samrong Torng", 11.4754, 104.5613, 0],
+    ["09040101001", "48", "សាលាបឋមសិក្សា ទីរួមខេត្ត", "Tiruom Khet Primary School", "P", "kkg", "Khemrak Phoumin", 11.616, 102.9803, 0],
+    ["03010901027", "6", "សាលាបឋមសិក្សា ភ្នំដិល", "Phnom Del Primary School", "P", "kcm", "Batheay", 11.8857, 104.9348, 1],
+    ["01060505020", "6", "សាលាបឋមសិក្សា អូរអំបិល", "O Ambel Primary School", "P", "bmc", "Serei Sophoan", 13.5867, 102.9548, 1],
+    ["01100110007", "5", "សាលាបឋមសិក្សា និមិត្តថ្មី + វិទ្យាល័យ និមិត្ដ", "Nimith Thmey Primary School + Nimith High School", "PH", "bmc", "Poipet", 13.6224, 102.7054, 0],
+    ["08070403709", "6", "អនុវិទ្យាល័យ វត្តចាស់", "Wat Chas Secondary School", "S", "kdl", "Muk Kampoul", 11.8204, 104.9765, 0],
+    ["02010605023", "57", "សាលាបឋមសិក្សា សម្តេចឳ សម្តេចម៉ែ ភ្នំសំពៅ + អនុវិទ្យាល័យ សម្តេចឪសម្តេចម៉ែភ្នំសំពៅ", "Samdech Euv-Me Phnom Sampeuv Primary School + Samdech Euv Samdech Me Phnom Sampov Secondary School", "PS", "btb", "Banan", 13.0294, 103.1016, 0],
+    ["08110802904", "21A", "វិទ្យាល័យ សិត្បូ", "Setbo High School", "H", "kdl", "Takhmao", 11.4468, 105.0375, 0],
+    ["05020312010", "4", "សាលាបឋមសិក្សា សន្តិភាព", "Santepheap Primary School", "P", "ksp", "Chbar Morn", 11.4699, 104.5386, 0],
+    ["08041101902", "21", "វិទ្យាល័យ ប៊ុន រ់ានី ហ៊ុន សែន ព្រែកតាដួង", "Bun Rany Hun Sen Prek Ta Duong High School", "H", "kdl", "Koh Thom", 11.1714, 105.0599, 0],
+    ["08020401902", "21B", "វិទ្យាល័យ ហ៊ុន សែន សិរីដីដុះ", "Hun Sen Serei Dei Dos High School", "H", "kdl", "Kean Svay", 11.4453, 105.0575, 0],
+    ["25120617029", "7", "សាលាបឋមសិក្សា អំពុក", "Ampuk Primary School", "P", "tbk", "Ponhea Krek", 11.787, 105.9815, 0],
+    ["25120618705", "7", "អនុវិទ្យាល័យ ជីពាំង", "Chipeang Secondary School", "S", "tbk", "Ponhea Krek", 11.7851, 106.0054, 0],
+    ["12141912051", "4", "សាលាបឋមសិក្សា កន្ទោក", "Kantauk Primary School", "P", "pnh", "Kambol", 11.523, 104.7872, 0],
+    ["05020110003", "4", "សាលាបឋមសិក្សា សំបួរ + អនុវិទ្យាល័យ ឆាយឆុប", "Sambour Primary School + Chhay Chhob Secondary School", "PS", "ksp", "Chbar Morn", 11.4592, 104.5075, 1],
+    ["20070908024", "1", "សាលាបឋមសិក្សា សាមគ្គីរង្សី", "Samaki Raingsei Primary School", "P", "svr", "Svay Teap", 11.0538, 105.8863, 0],
+    ["24040406008", "56", "សាលាបឋមសិក្សា ដូនកែនភ្នៀត", "Don Ken Phneat Primary School", "P", "omc", "Samrong", 14.1703, 103.5053, 0],
+    ["08041101009", "21", "សាលាបឋមសិក្សា ហ៊ុន សែន ព្រែកតាដួង", "Hun Sen Prek Ta Duong Primary School", "P", "kdl", "Koh Thom", 11.172, 105.0599, 0],
+    ["03150504006", "71C", "សាលាបឋមសិក្សា មេសរជ្រៃ", "Mesor Chrey Primary School", "P", "kcm", "Stung Trang", 12.2995, 105.4196, 0],
+    ["06010212009", "6", "សាលាបឋមសិក្សា ត្រពាំងស្វាយ", "Trapaing Svay Primary School", "P", "kth", "Baray", 12.4862, 105.121, 0],
+    ["12101005006", "6", "សាលាបឋមសិក្សា វត្តមង្គលសិរីគៀនឃ្លាំង", "Kean Khlaing Primary School", "P", "pnh", "Chroy Changvar", 11.6017, 104.9306, 0],
+    ["08070903706", "6", "អនុវិទ្យាល័យ ប្ញស្សីជ្រោយ", "Russey Chroy Secondary School", "S", "kdl", "Muk Kampoul", 11.7851, 105.0049, 0],
+    ["12100803015", "6", "សាលាបឋមសិក្សា អ្នកឩកញ៉ាមហាភក្តីហ៊ុន នាងបាក់ខែង", "Hun Neang Bak Kheng Primary School", "P", "pnh", "Chroy Changvar", 11.6709, 104.915, 0],
+    ["03010102001", "6", "សាលាបឋមសិក្សា បាធាយ", "Batheay Primary School", "P", "kcm", "Batheay", 11.9912, 104.9428, 0],
+    ["08091001030", "5", "សាលាបឋមសិក្សា ពោធិ័មង្គល", "Po Mongkol Primary School", "P", "kdl", "Ponhea Leu", 11.7203, 104.8362, 0],
+    ["20080201005", "1", "សាលាបឋមសិក្សា ហ៊ុន សែនបាវិត", "Hun Sen Bavet Primary School", "P", "svr", "Bavet", 11.0612, 106.1252, 0],
+    ["08091408047", "5", "សាលាបឋមសិក្សា ហ៊ុន សែន ចេតិយថ្មី", "Hun Sen Chedei Tmey Primary School", "P", "kdl", "Ponhea Leu", 11.8279, 104.7779, 0],
+    ["18010101001", "4", "សាលាបឋមសិក្សា ចំការកៅស៊ូ", "Chamkar Caosou Primary School", "P", "shv", "Preah Sihanouk", 10.6247, 103.5569, 0],
+    ["08091003012", "5", "សាលាបឋមសិក្សា ព្រែកតាទែន", "Prek Taten Primary School", "P", "kdl", "Ponhea Leu", 11.7382, 104.8292, 0],
+    ["08090702009", "5", "សាលាបឋមសិក្សា ខាវ៉ាហ្គឹជិម៉ាសាហ៊ីរ៉ូ", "Kava Guichima Saro Primary School", "P", "kdl", "Ponhea Leu", 11.7755, 104.8245, 0],
+    ["08070306009", "6", "សាលាបឋមសិក្សា កោះរកា", "Koh Roka Primary School", "P", "kdl", "Muk Kampoul", 11.7616, 105.0025, 0],
+    ["14081003051", "8", "សាលាបឋមសិក្សា វៃវេទ + អនុវិទ្យាល័យ រាប", "Vey Vet Primary School + Reap Secondary School", "PS", "pvg", "Pearaing", 11.6628, 105.1913, 1],
+    ["12120501013", "5", "សាលាបឋមសិក្សា ភូមិឌួង", "Phoum Duong Primary School", "P", "pnh", "Prek Pnov", 11.6751, 104.853, 0],
+    ["08110703014", "21A", "សាលាបឋមសិក្សា ហ៊ុនសែន ស្វាយរលំ + អនុវិទ្យាល័យ ស្វាយរលំ", "Hun Sen Svay Rolum Primary School + Svay Rolum Secondary School", "PS", "kdl", "Takhmao", 11.4557, 104.9898, 0],
+    ["12111203029", "1", "សាលាបឋមសិក្សា វាលស្បូវ", "Veal Sbov Primary School", "P", "pnh", "Chbar Ampov", 11.5344, 104.9763, 0],
+    ["08090703027", "5", "សាលាបឋមសិក្សា ពាមសត្ថា", "peam satha Primary School", "P", "kdl", "Ponhea Leu", 11.7639, 104.8264, 0],
+    ["03060102002", "7", "សាលាបឋមសិក្សា អង្គរ", "Angkor Primary School", "P", "kcm", "Kampong Siem", 12.0012, 105.4432, 0],
+    ["24020403901", "56", "វិទ្យាល័យ បន្ទាយអំពិល", "Banteay Ampil High School", "H", "omc", "Banteay Ampil", 14.1615, 103.2825, 0],
+    ["03020301008", "71C", "សាលាបឋមសិក្សា ស្ពឺ (ក)", "Speu A Primary School", "P", "kcm", "Chamkar Leu", 12.3276, 105.3327, 1],
+    ["24030204004", "68", "សាលាបឋមសិក្សា ហ៊ុនសែនព្រៃធំ", "Hun Sen Prey Thom Primary School", "P", "omc", "Chong Kal", 13.9405, 103.5675, 0],
+    ["01080302709", "56", "អនុវិទ្យាល័យ កកោះ", "Kakoh Secondary School", "S", "bmc", "Svay Chek", 13.7436, 102.9624, 0],
+    ["15060201003", "10", "សាលាបឋមសិក្សា ហ៊ុនសែនប្រម៉ោយ", "Pramoy Primary School", "P", "pst", "Veal Veng", 12.3041, 103.1018, 0],
+    ["01080305031", "56", "សាលាបឋមសិក្សា ខ្លែងពណ៌", "Khleng Por Primary School", "P", "bmc", "Svay Chek", 13.7124, 102.9611, 0],
+    ["20080509012", "1", "សាលាបឋមសិក្សា ជីភូ", "Chi Phou Primary School", "P", "svr", "Bavet", 11.0382, 106.0077, 0],
+    ["08121205025", "21", "សាលាបឋមសិក្សា កំពង់ថ្កុល", "Kampong Thkol Primary School", "P", "kdl", "Sampeuv Poun", 10.9924, 105.0555, 0],
+    ["13080201902", "62", "វិទ្យាល័យ ហ៊ុន សែន ហ្មសែត", "Hun Sen Morset High School", "H", "pvh", "Preah Vihear", 13.7415, 104.9781, 0],
+    ["08070405702", "6", "អនុវិទ្យាល័យ ព្រែកដំបង", "Samdech Krom Preah Prek Dam Secondary School", "S", "kdl", "Muk Kampoul", 11.7936, 104.984, 0],
+    ["16050107006", "76", "សាលាបឋមសិក្សា ជយ័ឧត្តម", "Chey Oudom Primary School", "P", "rtk", "Lumphat", 13.4892, 106.981, 0],
+    ["08020401042", "21B", "សាលាបឋមសិក្សា ហេងសំរិន សិរីដីដុះ", "Heng Samrin Serey Dey Dos Primary School", "P", "kdl", "Kean Svay", 11.4361, 105.0613, 0],
+    ["08110901020", "21A", "សាលាបឋមសិក្សា វឌ្ឍនៈឈូងលាភ + សាលាបឋមសិក្សា កោះរំដួល + វិទ្យាល័យ វឌ្ឍនៈឈូងលាភ", "Vathanak Chhoung Leap Primary School + Kosh Romdoul Primary School + Vattanac Chhoungleap High School", "PH", "kdl", "Takhmao", 11.4017, 105.0076, 1],
+    ["17140309020", "67", "សាលាបឋមសិក្សា ខ្នារផ្ទោល", "Khnar Phtaul Primary School", "P", "srp", "Varin", 13.7598, 104.0371, 0],
+    ["03060905019", "7", "សាលាបឋមសិក្សា អង្គួញដី", "Angkuonh Dei Primary School", "P", "kcm", "Kampong Siem", 12.0427, 105.3908, 0],
+    ["03020507031", "71C", "សាលាបឋមសិក្សា ស្ពឺ", "Speu Primary School", "P", "kcm", "Chamkar Leu", 12.3276, 105.3327, 1],
+    ["24020419060", "58", "សាលាបឋមសិក្សា ហនុមាន", "Hanuman Primary School", "P", "omc", "Banteay Ampil", 14.34, 103.3161, 0],
+    ["08041104022", "21", "សាលាបឋមសិក្សា ហ៊ុនសែនកំពង់សំបួរ", "Hun Sen Kompong Sambour Primary School", "P", "kdl", "Koh Thom", 11.1535, 105.0621, 0],
+    ["08020802025", "1", "សាលាបឋមសិក្សា រស្មីសាមគ្គីភូមិធំ", "Rasmey Samaki Phoum Thom Primary School", "P", "kdl", "Kean Svay", 11.5111, 105.0375, 0],
+    ["05050703024", "44", "សាលាបឋមសិក្សា ព្រះស្រែ", "Preah Sre Primary School", "P", "ksp", "Oudong Mea Chey", 11.8072, 104.7267, 0],
+    ["25160602022", "7", "សាលាបឋមសិក្សា អង្គនារាម", "Ang Naram Primary School", "P", "tbk", "Tbaung Khmum", 11.9424, 105.5478, 0],
+    ["02060208016", "5", "សាលាបឋមសិក្សា គារ", "Kear Primary School", "P", "btb", "Maung Russey", 12.772, 103.4507, 1],
+    ["12110802901", "1", "វិទ្យាល័យ សម្ដេច ហ៊ុន សែន ប៊ុន រ៉ានី ច្បារអំពៅ", "Samdech Hun Sen Bun Rany Chbar Ampeuv High School", "H", "pnh", "Chbar Ampeuv", 11.5311, 104.9479, 1],
+    ["08121009019", "21", "សាលាបឋមសិក្សា ពោធិរាម្មា", "Po Reamea Primary School", "P", "kdl", "Sampeuv Poun", 11.0462, 105.064, 0],
+    ["08101506040", "21B", "សាលាបឋមសិក្សា ហ៊ុន សែន ស្លាកេតុ + វិទ្យាល័យ សម្ដេចតេជោ ហ៊ុន សែន ត្រើយស្លា", "Hun Sen Slaket Primary School + Samdech Techo Hun Sen Treuy Sla High School", "PH", "kdl", "Sa-ang", 11.3317, 105.0542, 1],
+    ["09050107008", "48", "សាលាបឋមសិក្សា ហ៊ុន សែន ចាំយាម + វិទ្យាល័យ ហ៊ុន សែន ចាំយាម", "Hun Sen Cham Yeam Primary School + Cham Yeam High School", "PH", "kkg", "Mondul Seima", 11.6436, 102.9236, 0],
+    ["08120108001", "21B", "សាលាបឋមសិក្សា សំរោងអណ្ដែត", "Samrong Andet Primary School", "P", "kdl", "Sampeuv Poun", 10.9851, 105.0666, 0],
+    ["08101402035", "21B", "សាលាបឋមសិក្សា តាលុន + អនុវិទ្យាល័យ តាលន់", "Ta Lun Primary School + Ta Lun Secondary School", "PS", "kdl", "Sa-ang", 11.2902, 105.0461, 0],
+    ["01060403018", "56", "សាលាបឋមសិក្សា តាម៉ា", "Ta Mar Primary School", "P", "bmc", "Serei Sophoan", 13.685, 102.9614, 0],
+    ["08110802017", "21A", "សាលាបឋមសិក្សា ហ៊ុនសែន សិត្បូ", "Hun Sen Setbo Primary School", "P", "kdl", "Takhmao", 11.4476, 105.037, 0],
+    ["08020103003", "1", "សាលាបឋមសិក្សា ពោធិព្រឹក្ស", "Po Preuk Primary School", "P", "kdl", "Kean Svay", 11.4574, 105.1593, 0],
+    ["08100805022", "21", "សាលាបឋមសិក្សា ហ៊ុន សែន ស្វាយតានី", "Hun Sen Svay Ta Ny Primary School", "P", "kdl", "Sa-ang", 11.3473, 105.0175, 0],
+    ["08020201047", "21B", "សាលាបឋមសិក្សា បឋមប្ញស្សីស្រុក + អនុវិទ្យាល័យ ឫស្សីស្រុក", "Russey Srok Primary School + Russey Srok Secondary School", "PS", "kdl", "Kean Svay", 11.4686, 105.03, 0],
+    ["08091315017", "51", "សាលាបឋមសិក្សា ដំណាកើព្រីង + អនុវិទ្យាល័យ ដំណាក់ព្រីង", "Damnak Pring Primary School + Damnak Pring Secondary School", "PS", "kdl", "Ponhea Leu", 11.764, 104.7382, 0],
+    ["08071104025", "6", "សាលាបឋមសិក្សា កំពង់ប្រាសាទ + អនុវិទ្យាល័យ កំពង់ប្រាសាទ", "Kampong Prasat Primary School + Kampong Brasat Secondary School", "PS", "kdl", "Muk Kampoul", 11.8571, 104.9619, 0],
+    ["24020322063", "58", "សាលាបឋមសិក្សា សែនមនោរម្យ 1 និង 2", "Senmonorom 1 + 2 Primary School", "P", "omc", "Banteay Ampil", 14.3381, 103.3689, 0],
+    ["08110801016", "21A", "សាលាបឋមសិក្សា ហ៊ុន សែន ព្រែកតាព្រីង", "Hun Sen Prek Ta Pring Primary School", "P", "kdl", "Takhmao", 11.4579, 105.0238, 0],
+    ["07061401029", "33", "សាលាបឋមសិក្សា ភូមិថ្កូវ", "Thkov Primary School", "P", "kpt", "Kampong Trach", 10.4319, 104.4498, 0],
+    ["12110902017", "1", "សាលាបឋមសិក្សា យកបាត្រ", "Yok Bat Primary School", "P", "pnh", "Chbar Ampov", 11.5214, 105.0226, 0],
+    ["08101508039", "21B", "សាលាបឋមសិក្សា ហ៊ុនសែន ប៊ុនរ៉ានី កេតុឧត្ដម", "Hun Sen Bun Rany Ket Oudom Primary School", "P", "kdl", "Sa-ang", 11.319, 105.0623, 0],
+    ["12100804016", "6", "សាលាបឋមសិក្សា ខ្ទរ", "Khtor Primary School", "P", "pnh", "Chroy Changvar", 11.6431, 104.9175, 0],
+    ["08110702013", "21A", "សាលាបឋមសិក្សា តាម៉ាកុរស្មីសាមគ្គី", "Rasmey Samaki Primary School", "P", "kdl", "Takhmao", 11.4591, 104.9807, 0],
+    ["01070604032", "56", "សាលាបឋមសិក្សា ហ៊ុនសែនឯកភាព", "Samdech Hun Sen Ekapheap Primary School", "P", "bmc", "Thmar Puok", 13.9312, 103.0482, 1],
+    ["05070618015", "41", "សាលាបឋមសិក្សា អង្គមេត្រី", "Ang Metrei Primary School", "P", "ksp", "Samrong Torng", 11.427, 104.654, 1],
+    ["24040311021", "68", "សាលាបឋមសិក្សា ចំប៉ាសុខ", "Champa Sok Primary School", "P", "omc", "Samrong", 14.2777, 103.6039, 0],
+    ["08100708903", "21", "វិទ្យាល័យ សម្តេចតេជោ ហ៊ុន សែន ព្រែកអំបិល", "Samdech Techo Hun Sen Prek Ambel High School", "H", "kdl", "Sa-ang", 11.2409, 105.0246, 0],
+    ["01070512047", "58", "សាលាបឋមសិក្សា ថ្មរមៀល", "Thmar Romeal Primary School", "P", "bmc", "Thmar Puok", 14.1977, 102.9937, 0],
+    ["24040303003", "68", "សាលាបឋមសិក្សា ថ្នល់បត់", "Thnal Bat Primary School", "P", "omc", "Samrong", 14.2354, 103.5647, 0],
+    ["17120103001", "68", "សាលាបឋមសិក្សា ត្រុំ", "Trom Primary School", "P", "srp", "Srey Snam", 13.8592, 103.5234, 0],
+    ["02070102901", "57", "វិទ្យាល័យ ស្តៅសន្តិភាព", "Sdao Santepheap High School", "H", "btb", "Ratanak Mondul", 12.904, 102.9835, 0],
+    ["24040308015", "68", "សាលាបឋមសិក្សា គីរីវ័ន្ត", "Kiri Voan Primary School", "P", "omc", "Samrong", 14.2993, 103.6233, 0],
+    ["13030602902", "62", "វិទ្យាល័យ ស្រអែម", "Sra-em High School", "H", "pvh", "Choam Ksan", 14.239, 104.7434, 0],
+    ["01080504703", "56", "អនុវិទ្យាល័យ ហ៊ុនសែន តាបែន", "Hun Sen Ta Ben Secondary School", "S", "bmc", "Svay Chek", 13.7622, 102.959, 0],
+    ["01060204011", "56", "សាលាបឋមសិក្សា ពង្រ", "Pongror Primary School", "P", "bmc", "Serei Sophoan", 13.6212, 102.9629, 0],
+    ["02010709030", "57", "សាលាបឋមសិក្សា រំជៃ", "Rumchey Primary School", "P", "btb", "Banan", 12.9319, 103.0143, 0],
+    ["08080813012", "41", "សាលាបឋមសិក្សា ព្រៃទទឺង", "Prey Totung Primary School", "P", "kdl", "Ang Snuol", 11.4787, 104.6621, 0],
+    ["14130403022", "11", "សាលាបឋមសិក្សា តាកោ", "Ta Koa Primary School", "P", "pvg", "Prey Veng", 11.5233, 105.3604, 0],
+    ["08100702015", "21", "សាលាបឋមសិក្សា ព្រែកអំបិល", "Prek Ambel Primary School", "P", "kdl", "Sa-ang", 11.2397, 105.0252, 0],
+    ["01070215028", "58", "សាលាបឋមសិក្សា សាមគ្គីភ្នំឆ័ត្រ", "Samaki Phnom Chhat Primary School", "P", "bmc", "Thmar Puok", 13.9525, 102.8307, 0],
+    ["08101201030", "21B", "សាលាបឋមសិក្សា ហ៊ុន សែន ឫស្សីជ្រោយ", "Hun Sen Russey Chroy Primary School", "P", "kdl", "Sa-ang", 11.4094, 105.036, 0],
+    ["24020117028", "56", "សាលាបឋមសិក្សា ត្បែង", "Tbeng Primary School", "P", "omc", "Banteay Ampil", 14.1064, 103.149, 0],
+    ["08101605043", "21", "សាលាបឋមសិក្សា ហ៊ុន សែន មង្គលវ័ន្ត", "Hun Sen Mongkol Voan Primary School", "P", "kdl", "Sa-ang", 11.3056, 105.0349, 0],
+    ["08100801021", "21", "សាលាបឋមសិក្សា ហ៊ុន សែន ព្រែកគយ", "Hun Sen Prek Koy Primary School", "P", "kdl", "Sa-ang", 11.3654, 105.0046, 0],
+    ["08100103701", "21B", "អនុវិទ្យាល័យ ខ្ពប", "Khporb Secondary School", "S", "kdl", "Sa-ang", 11.258, 105.0348, 0],
+    ["21070201004", "3", "សាលាបឋមសិក្សា អង្គគោល", "Angkaul Primary School", "P", "tko", "Samrong", 11.0923, 104.6852, 1],
+    ["14070101002", "11", "សាលាបឋមសិក្សា ពន្លៃ", "Ponley Primary School", "P", "pvg", "Peam Ror", 11.359, 105.3218, 0],
+    ["14070602017", "11", "សាលាបឋមសិក្សា ប៊ុនរ៉ានីហ៊ុនសែនឧត្តមសមាគម", "Bun Rany Hun Sen Oudom Sakmakum Primary School", "P", "pvg", "Peam Ror", 11.2667, 105.2846, 0],
+    ["24040404902", "68", "វិទ្យាល័យ តេជោសែន សំរោង", "Decho Sen Samrong High School", "H", "omc", "Samrong", 14.1887, 103.5214, 0],
+    ["08121201034", "21", "សាលាបឋមសិក្សា ក្បាលកោះ", "Kbal Koh Primary School", "P", "kdl", "Sampeuv Poun", 11.0309, 105.0594, 0],
+    ["08101207031", "21B", "សាលាបឋមសិក្សា ហ៊ុន សែន បារ៉ែនលើ", "Hun Sen Baren Leu Primary School", "P", "kdl", "Sa-ang", 11.3803, 105.007, 0],
+    ["08091303044", "51", "សាលាបឋមសិក្សា ប៊ូយ៉ុងស្ពានទំលាប់", "Booyoung Spean Tom Lorb Primary School", "P", "kdl", "Ponhea Leu", 11.6997, 104.7102, 0],
+    ["08020402007", "21B", "សាលាបឋមសិក្សា កំពង់ស្វាយ", "Kampong Svay Primary School", "P", "kdl", "Kean Svay", 11.424, 105.0544, 0],
+    ["08100301008", "21", "សាលាបឋមសិក្សា ហ៊ុន សែន ចុងកោះ", "Hun Sen Chong Koh Primary School", "P", "kdl", "Sa-ang", 11.2916, 105.0362, 0],
+    ["08100703016", "21", "សាលាបឋមសិក្សា សំប៉ានលើ", "Sampan Leu Primary School", "P", "kdl", "Sa-ang", 11.2203, 105.0324, 0],
+    ["08020203010", "21B", "សាលាបឋមសិក្សា ព្រែកស្វាយ", "Prek Svay Primary School", "P", "kdl", "Kean Svay", 11.4502, 105.0535, 0],
+    ["08101204053", "21B", "សាលាបឋមសិក្សា ព្រែកតាសៅ", "Prek Ta Sao Primary School", "P", "kdl", "Sa-ang", 11.3965, 105.0177, 0],
+    ["08120203003", "21B", "សាលាបឋមសិក្សា ជ្រោយតាកែវ", "Chroy Takeo Primary School", "P", "kdl", "Sampeuv Poun", 11.0987, 105.0657, 0],
+    ["08120208004", "21B", "សាលាបឋមសិក្សា ដើមពោធិ៍", "Deum Po Primary School", "P", "kdl", "Sampeuv Poun", 11.0704, 105.0749, 0],
+    ["08121002020", "21", "សាលាបឋមសិក្សា ព្រែកស្ដី", "Prek Sdei Primary School", "P", "kdl", "Sampeuv Poun", 11.0978, 105.0564, 0],
+    ["01080805901", "56", "វិទ្យាល័យ ស្វាយចេក", "Svay Chek High School", "H", "bmc", "Svay Chek", 13.7985, 102.963, 1],
+    ["05070801020", "51", "សាលាបឋមសិក្សា អង្គតាឡឹក", "Ang Ta Leuk Primary School", "P", "ksp", "Samrong Torng", 11.5457, 104.6753, 1],
+    ["24020403029", "56", "សាលាបឋមសិក្សា គោកមន", "Kauk Morn Primary School", "P", "omc", "Banteay Ampil", 14.1625, 103.2938, 0],
+    ["24040409007", "68", "សាលាបឋមសិក្សា អភិវឌ្ឍន៍", "Akphewat Primary School", "P", "omc", "Samrong", 14.2134, 103.5387, 0],
+    ["17140306902", "67", "វិទ្យាល័យ ស្រែណូយ", "Sre Noy High School", "H", "srp", "Varin", 13.8054, 104.0352, 0],
+    ["15010712038", "55", "សាលាបឋមសិក្សា ឃ្លាំងមឿង", "Khlaing Moeung Primary School", "P", "pst", "Bakan", 12.5511, 103.8728, 1],
+    ["24040407010", "68", "សាលាបឋមសិក្សា គោកគ", "Kouk Kor Primary School", "P", "omc", "Samrong", 14.1856, 103.5206, 0],
+    ["08110905023", "21", "សាលាបឋមសិក្សា អ៊ីរ៉ូហា", "Iroha Primary School", "P", "kdl", "Takhmao", 11.4199, 104.9843, 0],
+    ["25160806027", "11", "សាលាបឋមសិក្សា ស្លាបក្តោង", "Slab Kdoang Primary School", "P", "tbk", "Tbaung Khmum", 11.9162, 105.5705, 1],
+    ["17120403008", "68", "សាលាបឋមសិក្សា ខ្វែក", "Khvek Primary School", "P", "srp", "Srey Snam", 13.7905, 103.5298, 1],
+    ["08120203708", "21B", "អនុវិទ្យាល័យ ជ្រោយតាកែវ", "Chroy Takeo Secondary School", "S", "kdl", "Sampeuv Poun", 11.0985, 105.0657, 0],
+    ["05050708025", "51", "សាលាបឋមសិក្សា ក្បាលអូរ", "Kbal O Primary School", "P", "ksp", "Oudong Mea Chey", 11.7692, 104.7399, 1],
+    ["14070501016", "11", "សាលាបឋមសិក្សា ពាមរក៍", "Peam Ror Primary School", "P", "pvg", "Peam Ror", 11.3202, 105.2819, 0],
+  ],
+};
+/* SCHOOLS END */
 
 /* ------------------------------------------------------------------ */
 /* 2. Words: edit the Khmer here, no other part needs to change         */
@@ -639,6 +950,42 @@ const ROAD_CHECK_TEXT = {
     tabRoad: 'កែផ្លូវ',
     tabColors: 'ពណ៌',
     tabReview: 'សំណើ',
+    tabSchools: 'សាលា',
+    scIntro: 'សាលារដ្ឋជាប់ផ្លូវជាតិ ដែលគួរពិនិត្យ។ បញ្ជីនេះមិនបញ្ជាក់ថាមានតំបន់សាលា ឬល្បឿន 30 ទេ។ សូមរកមើលស្លាក។',
+    scRoad: 'ផ្លូវជាតិ', scAllRoads: 'គ្រប់ផ្លូវជាតិ', scRoadN: 'ផ្លូវជាតិលេខ {r} ({n})',
+    scProvince: 'ខេត្ត', scAllProvinces: 'គ្រប់ខេត្ត',
+    scSearch: 'ស្វែងរកសាលា ឬស្រុក',
+    scTodo: 'បង្ហាញតែសាលាដែលមិនទាន់ពិនិត្យ',
+    scBest: 'គួរពិនិត្យមុន', scNear: 'ជិតផែនទីនេះ', scNearAgain: 'គិតចម្ងាយឡើងវិញ ពីកណ្ដាលផែនទី',
+    scCount: 'សាលា {n} · បានពិនិត្យ {d}',
+    scNone: 'រកមិនឃើញសាលាទេ។ សូមប្ដូរផ្លូវ ខេត្ត ឬពាក្យស្វែងរក។',
+    scMore: 'បង្ហាញតែ {n} ដំបូង។',
+    scMap: 'បង្ហាញសាលាទាំងអស់លើផែនទី',
+    scLayer: 'សាលាតាមផ្លូវជាតិ (Road Check)',
+    scLevels: { P: 'បឋមសិក្សា', S: 'អនុវិទ្យាល័យ', H: 'វិទ្យាល័យ' },
+    scUnsure: 'សូមផ្ទៀងផ្ទាត់ឈ្មោះសាលាសិន។ ប្រភពមិនស៊ីគ្នាល្អទេ។',
+    scFar: '{d} គ.ម.',
+    scCopyKm: 'ចម្លងឈ្មោះខ្មែរ', scCopyEn: 'ចម្លងឈ្មោះអង់គ្លេស',
+    scWaze: 'អ្វីដែល Waze មាននៅទីនេះ',
+    scWazeShow: 'ចុច «បង្ហាញលើផែនទី» ដើម្បីមើលអ្វីដែល Waze មានរួចហើយ។',
+    scPlace: 'សាលាលើផែនទី៖ {name} ({d} ម៉ែត្រ)', scPlaceNone: 'មិនឃើញទីកន្លែងប្រភេទសាលា ក្នុង 300 ម៉ែត្រទេ។',
+    scZone: 'មានតំបន់សាលាហើយ៖ {v} ({d} ម៉ែត្រ)', scZoneNone: 'មិនឃើញតំបន់សាលា ក្នុង 500 ម៉ែត្រទេ។',
+    scNoName: 'គ្មានឈ្មោះ',
+    scWazeNote: 'មើលឃើញតែអ្វីដែលកម្មវិធីបានផ្ទុក។ សូមពិនិត្យលើផែនទីម្ដងទៀត។',
+    scSign: 'មានស្លាកតំបន់សាលាទេ?', scYes: 'មានស្លាក', scNo: 'គ្មានស្លាក',
+    scSpeed: 'ល្បឿនលើស្លាក', scNoSpeed: 'គ្មានល្បឿន',
+    scSpot: 'ទីតាំងស្លាក', scSpotHint: 'រំកិលផែនទី ឱ្យស្លាកនៅចំកណ្ដាល រួចចុច។',
+    scSpotGo: 'ប្រើកណ្ដាលផែនទី', scSpotOk: 'បានកត់ទីតាំងហើយ', scSpotFar: 'កណ្ដាលផែនទីឆ្ងាយពីសាលានេះពេក។ សូមរំកិលទៅជិតសាលាសិន។', scSpotSame: 'សូមរំកិលផែនទីទៅចំស្លាកសិន។ ទីតាំងក្នុងបញ្ជីគ្រាន់តែប្រហាក់ប្រហែល។',
+    scNote: 'កំណត់ចំណាំរបស់ខ្ញុំ',
+    scReady: 'រួចរាល់! ចម្លងសារនេះដាក់ក្នុងវេទិកា ដើម្បីឱ្យអ្នកកែកម្រិតខ្ពស់ពិនិត្យ និងដាក់ School Zone។',
+    scNoSign: 'អរគុណ! បើគ្មានស្លាក សូមកុំស្នើ School Zone នៅឡើយ។',
+    scAsk: 'ចម្លងសារសុំ School Zone',
+    scAskTitle: 'សំណើដាក់ School Zone', scAskSign: 'ស្លាកតំបន់សាលា៖ ឃើញហើយ', scAskSpeed: 'ល្បឿនលើស្លាក៖ {v}', scAskPlace: 'ទីតាំងស្លាក៖ {url}',
+    scHasZone: 'Waze មានតំបន់សាលានៅជិតនេះហើយ។ សូមពិនិត្យវាសិន មុនស្នើ។',
+    scDone: 'មានក្នុង Waze ហើយ', scAgain: 'ចាប់ផ្ដើមឡើងវិញ', scBot: 'បើកក្នុង Telegram Bot',
+    scStatus: { '': 'មិនទាន់ពិនិត្យ', part: 'កំពុងពិនិត្យ', sign: 'មានស្លាក', none: 'គ្មានស្លាក', done: 'មានក្នុង Waze' },
+    scSheet: 'ចម្លងចម្លើយសម្រាប់ Excel', scSheetHint: 'បិទភ្ជាប់ក្នុងជួរឈរ 3 ចុងក្រោយនៃសន្លឹក «All schools» ចាប់ពីសាលាទី 1។ វាជំនួសអ្វីដែលមានក្នុងជួរឈរទាំងនោះ។',
+    scData: 'ឈ្មោះ៖ បញ្ជីសាលារបស់ក្រសួងអប់រំ 2025-2026។ ទីតាំងប្រហាក់ប្រហែល៖ © OpenStreetMap contributors (ODbL) សម្រាប់រកកន្លែងប៉ុណ្ណោះ។ កុំចម្លងទីតាំងទៅក្នុង Waze។ ចម្លើយរបស់អ្នកនៅក្នុងកម្មវិធីរុករកនេះ។',
     fixStreet: 'ដាក់ None',
     fixTurns: 'បើកការបត់ទាំងអស់',
     fixLoop: 'កាត់ជា 3 កំណាត់',
@@ -762,8 +1109,8 @@ const ROAD_CHECK_TEXT = {
     startWords: 'រៀនម្ដងមួយជំហាន ហើយ Script គូសចំណាំឱ្យអ្នក។ បានធ្វើ {n} ក្នុង {m}។',
     startGo: 'បើកជំហានដំបូង',
     startHide: 'មិនបាច់ទេ',
-    newsTitle: 'មានអ្វីថ្មីក្នុងកំណែ 4',
-    news: 'ដាក់ឈ្មោះជាអង់គ្លេស និងខ្មែរ មើលបញ្ហាម្ដងមួយដោយ Alt + J ពិនិត្យមុនផ្ញើ រៀនម្ដងមួយជំហាន និងស្វែងរកន័យពាក្យក្នុងកម្មវិធី។ ការកំណត់ចាស់របស់អ្នកនៅដដែល។',
+    newsTitle: 'មានអ្វីថ្មីក្នុងកំណែ 4.1',
+    news: 'ផ្ទាំង «សាលា» មានសាលា 242 កន្លែងជាប់ផ្លូវជាតិ។ មើលម្ដងមួយ កត់ត្រាស្លាក និងល្បឿន រួចចម្លងសារសុំ School Zone។ ពីកំណែ 4៖ ដាក់ឈ្មោះជាអង់គ្លេស និងខ្មែរ មើលបញ្ហាម្ដងមួយដោយ Alt + J ពិនិត្យមុនផ្ញើ រៀនម្ដងមួយជំហាន និងស្វែងរកន័យពាក្យក្នុងកម្មវិធី។ ការកំណត់ចាស់របស់អ្នកនៅដដែល។',
     newsOk: 'យល់ហើយ',
     practiceOn: 'Practice mode៖ អ្វីៗនៅទីនេះមិនត្រូវបានរក្សាទុកទេ។ សាកល្បងដោយសេរី។',
     // Edit
@@ -844,7 +1191,7 @@ const ROAD_CHECK_TEXT = {
       ['កម្រិតអ្នកកែ', [['កម្រិត 1', '10 សំណើក្នុងមួយថ្ងៃ'], ['កម្រិត 2', '3,000 ការកែ'], ['កម្រិត 3', '25,000 ការកែ'], ['កម្រិត 4 ឡើងទៅ', 'ត្រូវមានការយល់ព្រម']], 'តាមទំព័រជំនួយរបស់ Waze។'],
     ],
     linksTitle: 'កន្លែងសួរ និងរៀនបន្ថែម',
-    links: { forum: 'វេទិកា Waze កម្ពុជា', unlock: 'សុំបើកសោផ្លូវ', wiki: 'មគ្គុទេសក៍កែផែនទីរបស់ Waze (អង់គ្លេស)', training: 'Wazer to Wazer៖ វគ្គរៀន (អង់គ្លេស)', script: 'រាយការណ៍បញ្ហា Script' },
+    links: { forum: 'វេទិកា Waze កម្ពុជា', unlock: 'សុំបើកសោផ្លូវ', wiki: 'មគ្គុទេសក៍កែផែនទីរបស់ Waze (អង់គ្លេស)', training: 'Wazer to Wazer៖ វគ្គរៀន (អង់គ្លេស)', script: 'រាយការណ៍បញ្ហា Script', odc: 'WME Cambodia Open Data៖ ស្រទាប់ទិន្នន័យបើកចំហ (Script របស់ Sovichet)' },
     textSize: 'ទំហំអក្សរ',
     sizes: { 1: 'ធម្មតា', 1.15: 'ធំ', 1.3: 'ធំណាស់' },
     keyNext: 'បញ្ហាបន្ទាប់',
@@ -1050,6 +1397,42 @@ const ROAD_CHECK_TEXT = {
     tabRoad: 'Edit',
     tabColors: 'Colors',
     tabReview: 'Review',
+    tabSchools: 'Schools',
+    scIntro: 'Public schools beside national roads that are worth checking. This list doesn’t say there is a school zone or a 30 limit. Look for the sign.',
+    scRoad: 'National road', scAllRoads: 'All national roads', scRoadN: 'National Road {r} ({n})',
+    scProvince: 'Province', scAllProvinces: 'All provinces',
+    scSearch: 'Search for a school or district',
+    scTodo: 'Only schools I haven’t checked',
+    scBest: 'Best first', scNear: 'Near this map', scNearAgain: 'Measure again from the middle of the map',
+    scCount: 'Schools: {n} · checked: {d}',
+    scNone: 'No school found. Change the road, province or search.',
+    scMore: 'Only the first {n} are shown.',
+    scMap: 'Show all the schools on the map',
+    scLayer: 'Schools by national roads (Road Check)',
+    scLevels: { P: 'Primary', S: 'Lower secondary', H: 'High school' },
+    scUnsure: 'Make sure of the school’s name first. The sources don’t agree well.',
+    scFar: '{d} km',
+    scCopyKm: 'Copy Khmer name', scCopyEn: 'Copy English name',
+    scWaze: 'What Waze has here',
+    scWazeShow: 'Press “Show on map” to see what Waze already has.',
+    scPlace: 'School on the map: {name} ({d} m)', scPlaceNone: 'No school place seen within 300 m.',
+    scZone: 'There is a school zone already: {v} ({d} m)', scZoneNone: 'No school zone seen within 500 m.',
+    scNoName: 'no name',
+    scWazeNote: 'It sees only what the editor has loaded. Look at the map as well.',
+    scSign: 'Is there a school zone sign?', scYes: 'There is a sign', scNo: 'No sign',
+    scSpeed: 'Speed on the sign', scNoSpeed: 'No speed',
+    scSpot: 'Where the sign is', scSpotHint: 'Move the map until the sign is in the middle, then press.',
+    scSpotGo: 'Use the middle of the map', scSpotOk: 'Place saved', scSpotFar: 'The middle of the map is too far from this school. Move closer first.', scSpotSame: 'Move the map onto the sign first. The list’s own point is only rough.',
+    scNote: 'My notes',
+    scReady: 'Ready! Copy this message and post it on the forum, so a senior editor can check it and add the School Zone.',
+    scNoSign: 'Thank you! Without a sign, don’t ask for a School Zone yet.',
+    scAsk: 'Copy the School Zone request',
+    scAskTitle: 'School Zone request', scAskSign: 'School zone sign: seen', scAskSpeed: 'Speed on the sign: {v}', scAskPlace: 'Place of the sign: {url}',
+    scHasZone: 'Waze already has a school zone near here. Check it before you ask.',
+    scDone: 'It’s in Waze now', scAgain: 'Start again', scBot: 'Open in the Telegram bot',
+    scStatus: { '': 'Not checked', part: 'Started', sign: 'Has a sign', none: 'No sign', done: 'In Waze' },
+    scSheet: 'Copy my answers for Excel', scSheetHint: 'Paste into the last 3 columns of the “All schools” sheet, starting at school no. 1. It replaces what is in those columns.',
+    scData: 'Names: Ministry of Education school list, 2025-2026. Rough positions: © OpenStreetMap contributors (ODbL), only for finding the place. Don’t copy them into Waze. Your answers stay in this browser.',
     fixStreet: 'Set None',
     fixTurns: 'Allow all turns',
     fixLoop: 'Cut into 3 parts',
@@ -1173,8 +1556,8 @@ const ROAD_CHECK_TEXT = {
     startWords: 'Learn one step at a time. The script ticks each one for you. Done: {n} of {m}.',
     startGo: 'Open the first steps',
     startHide: 'No thanks',
-    newsTitle: 'New in version 4',
-    news: 'Name roads in English and Khmer, go through problems one by one with Alt + J, check before you send, learn step by step, and look up editor words. Your old settings are still here.',
+    newsTitle: 'New in version 4.1',
+    news: 'The Schools tab lists 242 school grounds beside national roads. Go through them one by one, record the sign and speed, and copy a School Zone request. From version 4: name roads in English and Khmer, go through problems one by one with Alt + J, check before you send, learn step by step, and look up editor words. Your old settings are still here.',
     newsOk: 'Got it',
     practiceOn: 'Practice mode: nothing here is saved, so try anything.',
     // Edit
@@ -1255,7 +1638,7 @@ const ROAD_CHECK_TEXT = {
       ['Editor levels', [['Level 1', '10 suggestions a day'], ['Level 2', '3,000 edits'], ['Level 3', '25,000 edits'], ['Level 4 and up', 'needs approval']], 'From Waze’s help pages.'],
     ],
     linksTitle: 'Where to ask and learn more',
-    links: { forum: 'Waze Cambodia forum', unlock: 'Ask to unlock a road', wiki: 'Waze map editing guides (English)', training: 'Wazer to Wazer: training (English)', script: 'Report a problem with this script' },
+    links: { forum: 'Waze Cambodia forum', unlock: 'Ask to unlock a road', wiki: 'Waze map editing guides (English)', training: 'Wazer to Wazer: training (English)', script: 'Report a problem with this script', odc: 'WME Cambodia Open Data: open data layers (a script by Sovichet)' },
     textSize: 'Text size',
     sizes: { 1: 'Normal', 1.15: 'Large', 1.3: 'Very large' },
     keyNext: 'Next problem',
@@ -1470,7 +1853,7 @@ function startRoadCheck() {
   const SPEEDS = [20, 30, 40, 50, 60, 70, 80, 90, 100];
   const ALL_CHECKS = RoadCheckCore.ORDER;
   const COLOR_MODES = ['off', 'problems', 'noName', 'noKhmer', 'noSpeed', 'deadEnd', 'unpaved', 'locked'];
-  const NEWS = 4; // raise this when a version has news to show
+  const NEWS = 4.1; // raise this when a version has news to show
   const SIZES = [1, 1.15, 1.3];
   const STEPS = Object.keys(ROAD_CHECK_TEXT.en.path);
   const GOALS = [1, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000];
@@ -1481,7 +1864,11 @@ function startRoadCheck() {
     wiki: 'https://www.waze.com/discuss/c/wazeopedia/communityhub-wazeopedia/map-editing-guides/5261',
     training: 'https://sites.google.com/view/wazertowazer/home',
     script: 'https://github.com/im4tta/wazehelper/issues',
+    odc: 'https://greasyfork.org/scripts/612920',
   };
+  const SCHOOLS = RoadCheckCore.schoolsOf(ROAD_CHECK_SCHOOLS);
+  const SCHOOL_LAYER = 'Road Check schools';
+  const SIGN_SPEEDS = [20, 30, 40, 0]; // 0: the sign shows no speed
   const log = (...args) => console.info('[Road Check]', ...args);
 
   const saved = (() => {
@@ -1492,7 +1879,18 @@ function startRoadCheck() {
     }
   })();
   const plain = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {});
+  /** Answers about schools, read back carefully: only known schools, only known values. */
+  const answersFrom = (list) => Object.fromEntries(SCHOOLS.filter(({ key }) => plain(plain(list)[key]) === plain(list)[key]).map(({ key }) => {
+    const a = list[key];
+    const spot = Array.isArray(a.spot) && a.spot.length === 2 && a.spot.every(Number.isFinite) ? a.spot : null;
+    return [key, { sign: ['y', 'n'].includes(a.sign) ? a.sign : '', speed: SIGN_SPEEDS.includes(a.speed) ? a.speed : null, spot, done: a.done === true, note: typeof a.note === 'string' ? a.note.slice(0, 200) : '' }];
+  }));
   const settings = {
+    schools: answersFrom(saved.schools),
+    scRoad: SCHOOLS.some((x) => x.road === saved.scRoad) ? saved.scRoad : '',
+    scProvince: SCHOOLS.some((x) => x.province === saved.scProvince) ? saved.scProvince : '',
+    scTodo: saved.scTodo === true,
+    scMap: saved.scMap === true,
     lang: saved.lang === 'en' ? 'en' : 'km',
     scope: saved.scope === 'all' ? 'all' : 'mine',
     gap: [5, 10, 15, 20, 30].includes(saved.gap) ? saved.gap : 15,
@@ -1522,7 +1920,8 @@ function startRoadCheck() {
   };
 
   const state = { sdk: null, findings: [], open: false, tab: 'check', why: null, active: null, imperial: false, status: 'wait', layer: false, cutLayer: false, cutting: false, segments: [], colorLayer: false, colorCount: 0, selected: [], road: null, draft: {}, types: [], reviews: [], user: null, toast: null,
-    all: [], own: [], kind: '', at: 0, practice: false, unsaved: null, pending: 0, address: null, form: null, near: [], sources: new Set(), part: 'path', query: '', lesson: null, step: null, profile: null };
+    all: [], own: [], kind: '', at: 0, practice: false, unsaved: null, pending: 0, address: null, form: null, near: [], sources: new Set(), part: 'path', query: '', lesson: null, step: null, profile: null,
+    school: null, scAt: 0, scFrom: null, scQuery: '', scWaze: null, scLayer: false, scDrawn: '', scBox: null };
   const edited = new Set(); // roads this person edited, and the roads joined to a junction they edited
   const touched = new Set(); // only the roads this person edited
 
@@ -1672,6 +2071,14 @@ function startRoadCheck() {
     .facts td { padding: 5px 0; border-bottom: 1px solid #eef1f4; vertical-align: top; }
     .facts td:last-child { padding-left: 10px; font-weight: 600; text-align: right; white-space: nowrap; }
     .quote { margin: 0 0 8px; padding: 8px 10px; border-radius: 6px; background: #f3f6f8; white-space: pre-wrap; font-size: 13px; }
+    .list button.one { display: flex; align-items: center; gap: 8px; }
+    .list button.one > span:first-child { flex: 1; }
+    .list .tag, .card .tag { flex: none; }
+    .card .sub { margin: 0 0 6px; color: #52606d; font-size: 13px; }
+    .card .field { margin: 10px 0 0; }
+    .tag.sign { background: #e6f4ea; color: #1b6e35; }
+    .tag.none { background: #eef1f4; color: #45525e; }
+    .tag.part { background: #fff1de; color: #7a3d00; }
     .tag { display: inline-block; margin-left: 6px; padding: 0 8px; border-radius: 10px; background: #e8f1fb; color: #0a4f96; font-size: 12px; font-weight: 400; }
   `;
 
@@ -1774,10 +2181,12 @@ function startRoadCheck() {
     state.tab = id;
     if (id === 'review' && state.pending) tick('before');
     render();
+    if (id === 'schools') lookAround();
   }
 
   let shownTab = null;
   function render() {
+    drawSchools();
     if (composing) return void setTimeout(render, 400); // someone is in the middle of a letter
     const main = root.querySelector('main');
     const where = `${state.tab}${state.part}`;
@@ -1803,14 +2212,14 @@ function startRoadCheck() {
     const tab = (id, label) =>
       el('button', { type: 'button', role: 'tab', 'data-k': `tab-${id}`, tabindex: state.tab === id || (state.tab === 'settings' && id === 'check') ? 0 : -1, 'aria-selected': String(state.tab === id), onclick: () => openTab(id) }, label);
     const body = el('main', { role: 'tabpanel', tabindex: -1 });
-    const pages = { guide: renderGuide, road: renderRoad, colors: renderColors, review: renderReview, settings: renderSettings, check: renderCheck };
+    const pages = { guide: renderGuide, road: renderRoad, colors: renderColors, review: renderReview, schools: renderSchools, settings: renderSettings, check: renderCheck };
     pages[state.tab](body);
     root.append(
       el(
         'section',
         { class: 'panel', role: 'dialog', 'aria-label': t('name') },
         el('header', { onpointerdown: startDrag }, el('h1', {}, t('name')), langSwitch(), el('button', { class: 'x', type: 'button', title: t('tabSettings'), 'aria-label': t('tabSettings'), 'aria-pressed': String(state.tab === 'settings'), onclick: () => openTab(state.tab === 'settings' ? 'check' : 'settings') }, '⚙'), el('button', { class: 'x', type: 'button', title: t('close'), 'aria-label': t('close'), onclick: () => { state.open = false; render(); } }, '×')),
-        el('nav', { role: 'tablist' }, tab('check', t('tabCheck')), tab('road', t('tabRoad')), tab('colors', t('tabColors')), tab('review', t('tabReview')), tab('guide', t('tabGuide'))),
+        el('nav', { role: 'tablist' }, tab('check', t('tabCheck')), tab('road', t('tabRoad')), tab('schools', t('tabSchools')), tab('colors', t('tabColors')), tab('review', t('tabReview')), tab('guide', t('tabGuide'))),
         body,
         state.toast && el('div', { class: 'toast', role: 'status' }, el('span', {}, state.toast.message), state.toast.canUndo && el('button', { type: 'button', onclick: undoLast }, t('undo'))),
         el('footer', {}, t('footer')),
@@ -1955,6 +2364,232 @@ function startRoadCheck() {
       else state.form.km ||= RoadCheckCore.khmerFor(en);
     }
     openTab('road');
+  }
+
+  /* ---- Schools tab: a list of places to look at, one at a time ---- */
+  const nowSchool = () => SCHOOLS.find((x) => x.key === state.school) || null;
+  const statusOf = (x) => RoadCheckCore.schoolStatus(settings.schools[x.key]);
+  const schoolList = () => RoadCheckCore.pickSchools(SCHOOLS, { road: settings.scRoad, province: settings.scProvince, todo: settings.scTodo, query: state.scQuery, answers: settings.schools, from: state.scFrom });
+  const kmFar = (x) => { const d = RoadCheckCore.metresApart(state.scFrom, x) / 1000; return t('scFar', { d: d < 10 ? d.toFixed(1) : Math.round(d) }); };
+  const signSpeed = (v, lang = settings.lang) => (v ? `${v} km/h` : ROAD_CHECK_TEXT[lang].scNoSpeed);
+
+  const mapMiddle = async () => {
+    const [w, s, e, n] = await state.sdk.Map.getMapExtent();
+    return { lon: (w + e) / 2, lat: (s + n) / 2 };
+  };
+
+  /** Moves the map to a school. The point is beside the road, only for finding the place. */
+  async function showSchool(x) {
+    state.school = x.key;
+    state.scAt = Math.max(0, schoolList().indexOf(x));
+    state.scWaze = null;
+    state.open = true;
+    state.tab = 'schools';
+    render();
+    const main = root.querySelector('main');
+    const box = main?.querySelector('.flow');
+    if (box) main.scrollTop = Math.max(0, box.offsetTop - main.offsetTop - 12);
+    try {
+      await state.sdk.Map.setMapCenter({ lonLat: { lon: x.lon, lat: x.lat }, zoomLevel: 18 });
+    } catch (error) {
+      log('could not move the map', error);
+    }
+    lookAround();
+  }
+
+  function stepSchool(by) {
+    const list = schoolList();
+    if (!list.length) return;
+    let i = list.findIndex((x) => x.key === state.school);
+    // A checked school can leave the list, and the next one takes its place
+    if (i < 0) i = state.school == null ? (by > 0 ? 0 : list.length - 1) : by > 0 ? state.scAt : state.scAt - 1;
+    else i += by;
+    showSchool(list[(i + list.length) % list.length]);
+  }
+
+  /** Reads, and only reads, the school places and school zones that the editor has loaded near the open school. */
+  async function lookAround() {
+    const x = nowSchool();
+    if (!x || !state.sdk || !state.open || state.tab !== 'schools') return;
+    const { sdk } = state;
+    const [w, s, e, n] = await quietly(() => sdk.Map.getMapExtent(), [0, 0, 0, 0]);
+    const zoom = await quietly(() => sdk.Map.getZoomLevel(), 0);
+    let found = null;
+    if (zoom >= 16 && x.lon > w && x.lon < e && x.lat > s && x.lat < n) {
+      const [venues, hazards] = await Promise.all([quietly(() => sdk.DataModel.Venues.getAll(), null), quietly(() => sdk.DataModel.PermanentHazards.getAll(), null)]);
+      const { places, zones } = RoadCheckCore.aroundSchool(x, venues || [], hazards || []);
+      found = { places: venues && places.slice(0, 3), zones: hazards && zones.slice(0, 2) }; // null: this part could not be read
+    }
+    if (state.school !== x.key || JSON.stringify(found) === JSON.stringify(state.scWaze)) return;
+    state.scWaze = found;
+    render();
+  }
+
+  function answer(x, change) {
+    settings.schools[x.key] = { sign: '', speed: null, spot: null, done: false, note: '', ...settings.schools[x.key], ...change };
+    persist();
+    render();
+  }
+
+  async function useMiddle(x) {
+    const at = await quietly(mapMiddle, null);
+    if (!at || RoadCheckCore.metresApart(at, x) > 1500) return void toast(t('scSpotFar'));
+    // Still exactly where the list put the map: that point is from another map, so it must not go into a request
+    if (RoadCheckCore.metresApart(at, x) < 2) return void toast(t('scSpotSame'));
+    answer(x, { spot: [Number(at.lon.toFixed(5)), Number(at.lat.toFixed(5))] });
+  }
+
+  /** Both languages, with the place the person chose on Waze's own map, never the point in the list. */
+  function zoneRequest(x, a) {
+    const url = linkFor({ ids: [], lon: a.spot[0], lat: a.spot[1] });
+    return ['km', 'en'].map((lang) => {
+      const w = ROAD_CHECK_TEXT[lang];
+      return `${w.scAskTitle}: ${x[lang]}, ${x.where[lang]}\n${w.scAskSign}\n${fill(w.scAskSpeed, { v: signSpeed(a.speed, lang) })}\n${fill(w.scAskPlace, { url })}`;
+    }).join('\n\n');
+  }
+
+  function wazeHas(x) {
+    const found = state.scWaze;
+    if (!found) return el('p', { class: 'small' }, t('scWazeShow'));
+    return [
+      el('ul', { class: 'list2' },
+        found.zones && (found.zones.length ? found.zones.map((z) => el('li', {}, el('b', { class: 'mark' }, '✓'), el('span', {}, t('scZone', { v: signSpeed(z.speed), d: Math.round(z.metres) })))) : el('li', {}, el('span', {}, t('scZoneNone')))),
+        found.places && (found.places.length ? found.places.map((v) => el('li', {}, el('b', { class: 'mark' }, '✓'), el('span', {}, t('scPlace', { name: v.name || t('scNoName'), d: Math.round(v.metres) })))) : el('li', {}, el('span', {}, t('scPlaceNone'))))),
+      el('p', { class: 'small' }, t('scWazeNote')),
+    ];
+  }
+
+  function schoolCard(x) {
+    const a = settings.schools[x.key] || {};
+    const status = statusOf(x);
+    const other = settings.lang === 'km' ? 'en' : 'km';
+    const kmButton = button(t('scCopyKm'), () => copyText(x.km, kmButton, 'scCopyKm'), { 'data-k': 'sc-km' });
+    const enButton = button(t('scCopyEn'), () => copyText(x.en, enButton, 'scCopyEn'), { 'data-k': 'sc-en' });
+    const askButton = button(t('scAsk'), () => copyText(zoneRequest(x, a), askButton, 'scAsk'), { class: 'fix', 'data-k': 'sc-ask' });
+    const chip = (label, on, change, k) => el('button', { type: 'button', 'data-k': `sc-${k}`, 'aria-pressed': String(on), onclick: () => answer(x, change) }, label);
+    return el('article', { class: 'card active' },
+      el('h2', {}, x[settings.lang]),
+      el('p', { class: 'sub', lang: other }, x[other]),
+      el('p', { class: 'sub' }, `${t('scRoad')} ${x.road} · ${x.where[settings.lang]} · ${x.levels.map((l) => words().scLevels[l]).join(', ')}`),
+      x.unsure && el('p', { class: 'warnline' }, t('scUnsure')),
+      el('div', { class: 'btns' }, button(t('show'), () => showSchool(x), { class: 'main', 'data-k': 'sc-show' }), button(t('street3d'), () => streetView(x), { 'data-k': 'sc-street' }), kmButton, enButton),
+      el('h3', {}, t('scWaze')), wazeHas(x),
+      el('div', { class: 'field' }, el('span', {}, t('scSign')), el('div', { class: 'chips' },
+        chip(t('scYes'), a.sign === 'y', { sign: 'y' }, 'yes'), chip(t('scNo'), a.sign === 'n', { sign: 'n', speed: null, spot: null, done: false }, 'no'))),
+      a.sign === 'y' && [
+        el('div', { class: 'field' }, el('span', {}, t('scSpeed')), el('div', { class: 'chips' }, SIGN_SPEEDS.map((v) => chip(v ? String(v) : t('scNoSpeed'), a.speed === v, { speed: v }, `speed-${v}`)))),
+        el('div', { class: 'field' }, el('span', {}, t('scSpot')), el('p', { class: 'small', style: 'margin:0 0 6px' }, a.spot ? `✓ ${t('scSpotOk')}` : t('scSpotHint')), button(t('scSpotGo'), () => useMiddle(x), { 'data-k': 'sc-spot' })),
+      ],
+      el('label', { class: 'fieldtext', style: 'margin:10px 0' }, el('span', {}, t('scNote')),
+        el('input', { type: 'text', 'data-k': 'sc-note', maxlength: 200, value: a.note || '', oninput: (e) => { settings.schools[x.key] = { sign: '', speed: null, spot: null, done: false, ...settings.schools[x.key], note: e.target.value }; persist(); } })),
+      status === 'none' && el('div', { class: 'note' }, t('scNoSign')),
+      status === 'sign' && el('div', { class: 'note', role: 'status' }, state.scWaze?.zones?.length ? el('strong', {}, t('scHasZone')) : t('scReady'), el('div', { class: 'btns' }, askButton)),
+      el('div', { class: 'btns' },
+        status === 'sign' && button(t('scDone'), () => answer(x, { done: true }), { 'data-k': 'sc-done' }),
+        status && button(t('scAgain'), () => { delete settings.schools[x.key]; persist(); render(); }, { 'data-k': 'sc-again' })),
+      el('p', { class: 'small', style: 'margin:8px 0 0' }, status === 'sign' && [link(LINKS.forum, t('openForum')), ' · '], link(`https://t.me/wazekhbot?start=sc_${x.key}`, t('scBot'))),
+    );
+  }
+
+  function fillSchools(box) {
+    const list = schoolList();
+    const x = nowSchool();
+    const i = list.indexOf(x);
+    box.replaceChildren(el('div', { class: 'bar' }, el('strong', { role: 'status' }, t('scCount', { n: list.length, d: SCHOOLS.filter((y) => !['', 'part'].includes(statusOf(y))).length }))));
+    if (!list.length) box.append(el('div', { class: 'note' }, t('scNone')));
+    else {
+      box.append(el('div', { class: 'flow' }, el('span', { role: 'status' }, i < 0 ? t('pressNext') : t('position', { i: i + 1, n: list.length })),
+        button(t('goBack'), () => stepSchool(-1), { 'data-k': 'sc-back' }), button(t('goNext'), () => stepSchool(1), { class: 'main', 'data-k': 'sc-next' })));
+    }
+    if (x) box.append(schoolCard(x));
+    const from = Math.floor(Math.max(0, i) / 20) * 20;
+    box.append(el('div', { class: 'list' }, list.slice(from, from + 20).filter((y) => y !== x).map((y) =>
+      el('button', { type: 'button', class: 'one', 'data-k': `sc-${y.key}`, onclick: () => showSchool(y) },
+        el('span', {}, y[settings.lang], el('span', { class: 'small', style: 'display:block' }, `${t('scRoad')} ${y.road} · ${y.where[settings.lang]}${state.scFrom ? ` · ${kmFar(y)}` : ''}`)),
+        statusOf(y) && el('span', { class: `tag ${statusOf(y)}` }, words().scStatus[statusOf(y)])))));
+    if (list.length > 20 && !from) box.append(el('p', { class: 'small' }, t('scMore', { n: 20 })));
+  }
+
+  function renderSchools(body) {
+    const box = el('div', {});
+    const change = (what) => (e) => { settings[what] = e.target.value; state.school = null; persist(); render(); };
+    const count = (what, value) => SCHOOLS.filter((x) => x[what] === value).length;
+    const roads = [...new Set(SCHOOLS.map((x) => x.road))].sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b));
+    const lang = settings.lang === 'km' ? 0 : 1;
+    const provinces = Object.entries(ROAD_CHECK_SCHOOLS.provinces).sort((a, b) => a[1][lang].localeCompare(b[1][lang], settings.lang));
+    const near = async () => { state.scFrom = await quietly(mapMiddle, null); state.school = null; render(); };
+    const sheetButton = button(t('scSheet'), () => copyText(RoadCheckCore.schoolSheet(SCHOOLS, settings.schools), sheetButton, 'scSheet'), { class: 'wide', 'data-k': 'sc-sheet' });
+    body.append(
+      el('p', { class: 'small', style: 'margin:0 0 8px' }, t('scIntro')),
+      el('div', { class: 'seg' },
+        el('button', { type: 'button', 'data-k': 'sc-best', 'aria-pressed': String(!state.scFrom), onclick: () => { state.scFrom = null; state.school = null; render(); } }, t('scBest')),
+        el('button', { type: 'button', 'data-k': 'sc-near', title: t('scNearAgain'), 'aria-pressed': String(!!state.scFrom), onclick: near }, t('scNear'))),
+      el('select', { class: 'pickone', 'data-k': 'sc-road', 'aria-label': t('scRoad'), value: settings.scRoad, onchange: change('scRoad') }, el('option', { value: '' }, t('scAllRoads')), roads.map((r) => el('option', { value: r }, t('scRoadN', { r, n: count('road', r) })))),
+      el('select', { class: 'pickone', 'data-k': 'sc-province', 'aria-label': t('scProvince'), value: settings.scProvince, onchange: change('scProvince') }, el('option', { value: '' }, t('scAllProvinces')), provinces.map(([id, names]) => el('option', { value: id }, `${names[lang]} (${count('province', id)})`))),
+      el('input', { type: 'search', 'data-k': 'sc-search', 'aria-label': t('scSearch'), placeholder: t('scSearch'), value: state.scQuery, oninput: (e) => { state.scQuery = e.target.value; state.school = null; fillSchools(box); drawSchools(); } }),
+      el('label', {}, el('input', { type: 'checkbox', 'data-k': 'sc-todo', checked: settings.scTodo, onchange: (e) => { settings.scTodo = e.target.checked; persist(); render(); } }), el('span', {}, t('scTodo'))),
+      el('label', {}, el('input', { type: 'checkbox', 'data-k': 'sc-map', checked: settings.scMap, onchange: (e) => showAllSchools(e.target.checked) }), el('span', {}, t('scMap'))),
+      box,
+      el('div', { style: 'margin-top:12px' }, sheetButton, el('p', { class: 'small' }, t('scSheetHint')), el('p', { class: 'small' }, t('scData'))),
+    );
+    fillSchools(box);
+  }
+
+  async function showAllSchools(on, fromSwitch = false) {
+    if (settings.scMap === on) return;
+    settings.scMap = on;
+    persist();
+    render();
+    if (!fromSwitch && state.scBox) await quietly(() => state.sdk.LayerSwitcher.setLayerCheckboxChecked({ name: state.scBox, isChecked: on }), null);
+  }
+
+  /** The schools as dots with names. The open one always shows while its tab is open. */
+  async function drawSchools() {
+    const { sdk } = state;
+    if (!sdk) return;
+    const now = state.open && state.tab === 'schools' ? state.school : null;
+    const shown = SCHOOLS.filter((x) => settings.scMap || x.key === now);
+    const key = JSON.stringify([settings.lang, now, shown.map((x) => x.key + statusOf(x))]);
+    if (key === state.scDrawn || (!shown.length && !state.scLayer)) return;
+    state.scDrawn = key;
+    try {
+      if (!state.scLayer) {
+        state.scLayer = true;
+        await sdk.Map.addLayer({
+          layerName: SCHOOL_LAYER,
+          styleContext: { getLabel: ({ feature, zoomLevel }) => (zoomLevel >= 14 || feature?.properties?.active ? feature?.properties?.label || '' : '') },
+          styleRules: [
+            { style: { pointRadius: 8, strokeColor: '#fff', strokeWidth: 2, strokeOpacity: 1, fillColor: '#0a66c2', fillOpacity: 0.9, label: '${getLabel}', fontColor: '#1f2933', fontSize: '13px', fontWeight: 'bold', labelOutlineColor: '#fff', labelOutlineWidth: 4, labelYOffset: 20 } },
+            { predicate: (p) => p.status === 'sign' || p.status === 'done', style: { fillColor: '#1b6e35' } },
+            { predicate: (p) => p.status === 'none', style: { fillColor: '#7b8794' } },
+            { predicate: (p) => p.status === 'part', style: { fillColor: '#e8710a' } },
+            { predicate: (p) => p.active === true, style: { pointRadius: 13, strokeColor: '#e8710a', strokeWidth: 4 } },
+          ],
+        });
+        await quietly(() => sdk.Events.trackLayerEvents({ layerName: SCHOOL_LAYER }), null);
+      }
+      await sdk.Map.removeAllFeaturesFromLayer({ layerName: SCHOOL_LAYER });
+      if (key !== state.scDrawn || !shown.length) return; // something newer is being drawn
+      // Schools almost on one spot share one label, so the names don't cover each other
+      const labels = new Map();
+      for (const x of shown) {
+        const first = [...labels.keys()].find((y) => RoadCheckCore.metresApart(x, y) < 40);
+        if (first) labels.get(first).push(x[settings.lang]);
+        else labels.set(x, [x[settings.lang]]);
+      }
+      await sdk.Map.addFeaturesToLayer({
+        layerName: SCHOOL_LAYER,
+        features: shown.map((x) => ({ type: 'Feature', id: `school-${x.key}`, geometry: { type: 'Point', coordinates: [x.lon, x.lat] }, properties: { label: (labels.get(x) || []).join('\n'), status: statusOf(x), active: x.key === now } })),
+      });
+    } catch (error) {
+      log('could not draw the schools', error);
+    }
+  }
+
+  /** A box in the editor's own list of layers, the same as the one in the tab. */
+  async function addSchoolBox() {
+    const name = t('scLayer');
+    if (await quietly(async () => { await state.sdk.LayerSwitcher.addLayerCheckbox({ name, isChecked: settings.scMap }); return true; }, false)) state.scBox = name;
   }
 
   /* ---- Learn tab ---- */
@@ -2978,6 +3613,15 @@ function startRoadCheck() {
     on('wme-map-data-loaded', () => schedule());
     on('wme-map-move-end', () => { if (settings.scope === 'all' || settings.color !== 'off') schedule(); });
     on('wme-selection-changed', () => readSelection());
+    for (const name of ['wme-map-move-end', 'wme-map-data-loaded']) on(name, () => lookAround());
+    on('wme-layer-checkbox-toggled', (x) => { if (x?.name && x.name === state.scBox) showAllSchools(x.checked === true, true); });
+    on('wme-layer-feature-clicked', (x) => {
+      const school = x?.layerName === SCHOOL_LAYER && SCHOOLS.find((y) => `school-${y.key}` === x.featureId);
+      if (!school) return;
+      state.scQuery = '';
+      Object.assign(settings, { scRoad: '', scProvince: '' });
+      showSchool(school);
+    });
     on('wme-map-mouse-move', previewCut);
     for (const name of ['wme-logged-in', 'wme-logged-out', 'wme-user-settings-changed']) on(name, () => schedule());
   }
@@ -3036,6 +3680,8 @@ function startRoadCheck() {
     state.types = await quietly(() => state.sdk.DataModel.Segments.getRoadTypes(), []);
     listen();
     addKeys();
+    addSchoolBox();
+    drawSchools();
     schedule(0);
     // Resolves only when the editor shows its Scripts tab, so nothing waits for it
     state.sdk.Sidebar.registerScriptTab()
@@ -3055,5 +3701,5 @@ function startRoadCheck() {
   });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { RoadCheckCore, ROAD_CHECK_TEXT };
+if (typeof module !== 'undefined' && module.exports) module.exports = { RoadCheckCore, ROAD_CHECK_TEXT, ROAD_CHECK_SCHOOLS };
 else if (!document.getElementById('road-check-host')) startRoadCheck();

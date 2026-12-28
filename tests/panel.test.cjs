@@ -1,4 +1,5 @@
-/* The panel, opened in a stand-in browser page with a stand-in editor. Run: npm i jsdom, then node --test tests/panel.test.cjs */
+/* The panel, opened in a stand-in browser page with a stand-in editor. Run: npm i jsdom, then node --test tests/panel.test.cjs
+   With Playwright and its Chromium instead: node tests/panel-in-browser.cjs */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -61,7 +62,7 @@ async function open(options = {}) {
   }
   return ui;
 }
-const en = (more = {}) => ({ lang: 'en', scope: 'all', news: 4, startHide: true, ...more });
+const en = (more = {}) => ({ lang: 'en', scope: 'all', news: 4.1, startHide: true, ...more });
 const E = TEXT.en;
 
 test('every text, button name and lesson exists in both languages', () => {
@@ -86,7 +87,7 @@ test('no page shows a missing text, in either language', async () => {
     const ui = await open({ saved: en({ lang }), rank: 1 });
     ui.editor.select(3);
     await wait(40);
-    for (const id of ['check', 'road', 'colors', 'review', 'guide']) {
+    for (const id of ['check', 'road', 'schools', 'colors', 'review', 'guide']) {
       await ui.tab(id);
       assert.doesNotMatch(ui.text(), /undefined|\[object|\{\w+\}|NaN/, `${lang} ${id}`);
     }
@@ -107,7 +108,7 @@ test('settings from version 2.0.2 and 3.0.0 carry over, with a short note on wha
   await ui.press(E.newsOk);
   const now = ui.store();
   for (const [k, v] of Object.entries(old)) if (k !== 'sent') assert.deepEqual(now[k], v, k);
-  assert.equal(now.news, 4);
+  assert.equal(now.news, 4.1);
   assert.doesNotMatch(ui.text(), /New in version 4/);
 });
 
@@ -358,7 +359,7 @@ test('text size and language are kept', async () => {
 test('the promises: no saving, no deleting, no network, no change without a press', async () => {
   const ui = await open({ saved: en(), rank: 5 });
   ui.editor.select(4);
-  for (const id of ['road', 'colors', 'review', 'guide', 'check']) await ui.tab(id);
+  for (const id of ['road', 'schools', 'colors', 'review', 'guide', 'check']) await ui.tab(id);
   for (let i = 0; i < 4; i++) await ui.press(E.goNext);
   assert.equal(ui.editor.calls.filter(([c]) => c !== 'setMapCenter').length, 0);
   assert.deepEqual(ui.requests, []);
@@ -373,4 +374,125 @@ test('it pauses politely when the editor changes', async () => {
   ui.root.querySelector('.pill').click();
   await wait(100);
   assert.match(ui.text(), new RegExp(E.paused.slice(0, 20)));
+});
+
+const FIRST = '17071002901'; // Puok High School, the first one in the list
+const place = (lon, lat, extra) => ({ geometry: { type: 'Point', coordinates: [lon, lat] }, ...extra });
+
+test('schools: one at a time, with what Waze already has, and only reading', async () => {
+  const ui = await open({ saved: en(), follow: true, venues: [place(103.7399, 13.4357, { name: 'Puok School', categories: ['SCHOOL'] })], hazards: [place(103.74, 13.4358, { type: 'SCHOOL_ZONE', speedLimit: 30 })] });
+  await ui.tab('schools');
+  assert.match(ui.text(), /doesn’t say there is a school zone/);
+  assert.match(ui.text(), /OpenStreetMap contributors/);
+  await ui.press(ui.root.querySelector('[data-k="sc-next"]'), 80);
+  assert.match(ui.text(), /1 of 242/);
+  assert.match(ui.text(), /Puok High School/);
+  assert.match(ui.text(), /School on the map: Puok School \(\d+ m\)/);
+  assert.match(ui.text(), /There is a school zone already: 30 km\/h/);
+  await ui.press(ui.root.querySelector('[data-k="sc-next"]'), 80);
+  assert.match(ui.text(), /2 of 242/);
+  assert.match(ui.text(), new RegExp(E.scZoneNone));
+  await ui.press(ui.root.querySelector('[data-k="sc-back"]'), 80);
+  await ui.press(E.scCopyKm);
+  assert.match(ui.copied[0], /វិទ្យាល័យ/);
+  assert.deepEqual(ui.store().schools, {}, 'looking records nothing');
+  assert.equal(ui.editor.calls.filter(([c]) => c !== 'setMapCenter').length, 0);
+  assert.deepEqual([ui.errors, ui.requests], [[], []]);
+});
+
+test('schools: a request needs a sign, its speed and a place chosen on the map', async () => {
+  const ui = await open({ saved: en(), follow: true });
+  const k = (id) => ui.root.querySelector(`[data-k="sc-${id}"]`);
+  await ui.tab('schools');
+  await ui.press(k('next'), 80);
+  await ui.press(k('no'));
+  assert.match(ui.text(), new RegExp(E.scNoSign));
+  assert.equal(k('ask'), null);
+  await ui.press(k('yes'));
+  await ui.press(k('speed-30'));
+  assert.equal(k('ask'), null, 'no place yet');
+  await ui.press(k('spot'));
+  assert.match(ui.text(), new RegExp(E.scSpotSame));
+  assert.equal(k('ask'), null, 'the point in the list is never used');
+  await ui.editor.sdk.Map.setMapCenter({ lonLat: { lon: 104.9, lat: 11.5 }, zoomLevel: 18 });
+  await ui.press(k('spot'));
+  assert.match(ui.text(), new RegExp(E.scSpotFar));
+  assert.equal(k('ask'), null, 'a place far away is refused');
+  await ui.editor.sdk.Map.setMapCenter({ lonLat: { lon: 103.74123, lat: 13.43654 }, zoomLevel: 18 });
+  await ui.press(k('spot'));
+  await ui.press(k('ask'));
+  assert.match(ui.copied[0], /School Zone request: Puok High School, Puok, Siem Reap\nSchool zone sign: seen\nSpeed on the sign: 30 km\/h\nPlace of the sign: \S+lat=13\.43654&lon=103\.74123/);
+  assert.match(ui.copied[0], /សំណើដាក់ School Zone/);
+  await ui.type('sc-note', 'By the gate');
+  await ui.press(k('done'));
+  assert.deepEqual(ui.store().schools[FIRST], { sign: 'y', speed: 30, spot: [103.74123, 13.43654], done: true, note: 'By the gate' });
+  await ui.press(k('sheet'));
+  assert.equal(ui.copied[1].split('\n')[0], 'Sign, 30 km/h\tYes\tBy the gate');
+  assert.equal(ui.editor.calls.filter(([c]) => c !== 'setMapCenter').length, 0, 'nothing in Waze was changed');
+  await ui.press(k('again'));
+  assert.deepEqual(ui.store().schools, {});
+});
+
+test('schools: filters, search and nearest first; a checked one leaves the unchecked list', async () => {
+  const ui = await open({ saved: en(), follow: true });
+  const k = (id) => ui.root.querySelector(`[data-k="sc-${id}"]`);
+  await ui.tab('schools');
+  k('road').value = '21A';
+  k('road').dispatchEvent(new ui.window.Event('change'));
+  await wait(20);
+  const n = Number(/Schools: (\d+)/.exec(ui.text())[1]);
+  assert.ok(n > 0 && n < 242);
+  assert.equal(ui.store().scRoad, '21A');
+  k('road').value = '';
+  k('road').dispatchEvent(new ui.window.Event('change'));
+  await ui.type('sc-search', 'puok high');
+  assert.match(ui.text(), /Puok High School/);
+  await ui.type('sc-search', 'zzzz');
+  assert.match(ui.text(), new RegExp(E.scNone));
+  await ui.type('sc-search', '');
+  await ui.editor.sdk.Map.setMapCenter({ lonLat: { lon: 104.924, lat: 11.5338 }, zoomLevel: 18 });
+  await ui.press(k('near'));
+  assert.match(ui.all('.list .one')[0].textContent, /Boeung Trabek High School.*0\.0 km/);
+  await ui.press(k('best'));
+  k('todo').click();
+  await wait(20);
+  await ui.press(k('next'), 80);
+  await ui.press(k('no'));
+  assert.match(ui.text(), /Schools: 241 · checked: 1/);
+  await ui.press(k('next'), 80);
+  assert.match(ui.text(), /1 of 241/);
+  assert.match(ui.root.querySelector('.card.active h2').textContent, /Boeung Trabek/);
+});
+
+test('schools: the map shows them only when asked, and a dot opens its card', async () => {
+  const ui = await open({ saved: en(), follow: true, panel: false });
+  const dots = () => ui.editor.layers['Road Check schools'] || [];
+  assert.equal(dots().length, 0);
+  assert.deepEqual(ui.editor.boxes, { [E.scLayer]: false });
+  ui.editor.fire('wme-layer-checkbox-toggled', { name: E.scLayer, checked: true });
+  await wait(60);
+  assert.equal(dots().length, 242);
+  assert.equal(ui.store().scMap, true);
+  assert.deepEqual(ui.editor.tracked, ['Road Check schools']);
+  ui.editor.fire('wme-layer-feature-clicked', { layerName: 'Road Check schools', featureId: `school-${FIRST}` });
+  await wait(80);
+  assert.match(ui.root.querySelector('.card.active h2').textContent, /Puok High School/);
+  assert.equal(dots().filter((f) => f.properties.active).length, 1);
+  ui.root.querySelector('[data-k="sc-map"]').click();
+  await wait(60);
+  assert.equal(dots().length, 1, 'only the open one');
+  assert.equal(ui.editor.boxes[E.scLayer], false);
+});
+
+test('schools: broken answers from storage are dropped, good ones stay', async () => {
+  const good = { sign: 'y', speed: 30, spot: [103.7, 13.4], done: false, note: 'ok' };
+  const ui = await open({ saved: en({ schools: { [FIRST]: good, nosuch: good, 12010816901: 'x', 21090121004: { sign: 'q', speed: 999, spot: ['a', 1], done: 1, note: 5 } }, scRoad: 'zz', scProvince: 7 }) });
+  await ui.tab('schools');
+  ui.root.querySelector('[data-k="sc-todo"]').click();
+  await wait(20);
+  const { schools, scRoad } = ui.store();
+  assert.deepEqual(schools[FIRST], good);
+  assert.deepEqual([schools.nosuch, schools['12010816901'], scRoad], [undefined, undefined, '']);
+  assert.deepEqual(schools['21090121004'], { sign: '', speed: null, spot: null, done: false, note: '' });
+  assert.deepEqual(ui.errors, []);
 });
