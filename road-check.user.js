@@ -2,7 +2,7 @@
 // @name         Road Check for Waze Map Editor (ពិនិត្យផ្លូវ)
 // @name:km      ពិនិត្យផ្លូវ សម្រាប់ Waze Map Editor
 // @namespace    https://github.com/im4tta
-// @version      4.1.0
+// @version      4.2.0
 // @description  Helps Khmer map editors find road mistakes, fix one road at a time, write road names in English and Khmer, and learn step by step. Khmer and English. It never saves or sends for you. Unofficial.
 // @description:km  ជួយអ្នកកែផែនទីខ្មែររកកំហុសលើផ្លូវ កែម្ដងមួយផ្លូវ ដាក់ឈ្មោះផ្លូវជាអង់គ្លេស និងខ្មែរ ហើយរៀនម្ដងមួយជំហាន។ មានភាសាខ្មែរ និងអង់គ្លេស។ មិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។ មិនមែនជាកម្មវិធីផ្លូវការរបស់ Waze ទេ។
 // @author       Meta (Neural Collective)
@@ -676,7 +676,57 @@ const RoadCheckCore = (() => {
     }).join('\n');
   }
 
-  return { schoolsOf, metresApart, schoolStatus, pickSchools, aroundSchool, schoolSheet, tidyName, scriptOf, writeInFull, khmerFor, englishFor, splitName, toKhmerDigits, lockOf, workOf, dayKey, check, pick, sentToday, carriageways, pointAlong, metresOf, cutAt, projector, nearestOnLine, segmentIntersection, DEFAULTS, ORDER };
+  /* ---- a school checked one direction at a time ---- */
+  /** A real day, not after today. */
+  const validDay = (day, now = new Date()) => /^\d{4}-\d\d-\d\d$/.test(day || '') && !Number.isNaN(Date.parse(day)) && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day && day <= dayKey(now);
+
+  /** What is still missing for one direction, or null. ev: 's' seen on site, 'p' from a picture. */
+  function nextStep(leg, now) {
+    const l = leg || {};
+    if (!l.ev) return 'ev';
+    if (!validDay(l.day, now)) return 'day';
+    if (!l.sign) return 'sign';
+    if (l.sign === 'n') return null;
+    return l.speed == null ? 'speed' : l.hours == null || (l.hours && !l.hours.trim()) ? 'hours' : !l.start ? 'start' : !l.end ? 'end' : null;
+  }
+  /** '' nothing, 'part', 'pic' complete but only from a picture, 'y' or 'n' a sign or no sign, seen on site. */
+  const legState = (leg, now) => (!leg ? '' : nextStep(leg, now) ? 'part' : leg.ev === 'p' ? 'pic' : leg.sign);
+
+  /** The same words as schoolStatus, for a school with directions. */
+  function guideStatus(guide, record, now) {
+    if (!record) return '';
+    const states = guide.dirs.map(([d]) => legState(record[d], now));
+    if (!states.every((x) => x === 'y' || x === 'n')) return states.some(Boolean) || record.note ? 'part' : '';
+    return record.done && states.includes('y') ? 'done' : states.includes('y') ? 'sign' : 'none';
+  }
+
+  /** For the forum, in English. Only what was seen on site is given as a fact. */
+  function guideRequest(guide, record, linkOf, now) {
+    const flat = (x) => String(x).replace(/\s+/g, ' ').trim();
+    return [`School Zone request: ${guide.en}${guide.also ? ` (also called ${guide.also[1]})` : ''}, ${guide.where.en}`, ...guide.dirs.map(([d, , name]) => {
+      const l = record?.[d];
+      const state = legState(l, now);
+      const proof = l?.proof?.trim() ? `\n- Evidence: ${flat(l.proof)}` : '';
+      if (state === 'n') return `${name}: seen on site ${l.day}, no school zone sign.${proof}`;
+      if (state !== 'y') return `${name}: not checked on site yet.`;
+      return `${name}: seen on site ${l.day}.\n- Speed on the sign: ${l.speed ? `${l.speed} km/h` : 'none shown'}\n- Hours on the sign: ${flat(l.hours) || 'none written'}\n- Start: ${linkOf(l.start)}\n- End: ${l.end === 'x' ? 'no end sign seen' : linkOf(l.end)}${proof}`;
+    })].join('\n\n');
+  }
+
+  /** One line for each direction, with everything that was recorded and how complete it is. */
+  function guideSheet(guides, records, now) {
+    const cell = (x) => String(x ?? '').replace(/\s+/g, ' ').trim().replace(/^[=+@-]/, "'$&");
+    const point = (x) => (Array.isArray(x) ? `${x[1]}, ${x[0]}` : x === 'x' ? 'No end sign seen' : '');
+    const states = { '': 'Not checked', part: 'Not complete', pic: 'From a picture, needs a visit', y: 'Seen on site', n: 'Seen on site' };
+    return [['School', 'Direction', 'State', 'Evidence', 'Day', 'Evidence note', 'Sign', 'Speed', 'Hours', 'Start', 'End', 'In Waze', 'Notes'],
+      ...guides.flatMap((g) => g.dirs.map(([d, , name]) => {
+        const r = records[g.key];
+        const l = r?.[d] || {};
+        return [g.en, name, states[legState(r?.[d], now)], { s: 'On site', p: 'Picture' }[l.ev], l.day, l.proof, { y: 'Yes', n: 'No' }[l.sign], l.speed === 0 ? 'None shown' : l.speed, l.hours === '' ? 'None written' : l.hours, point(l.start), point(l.end), r?.done ? 'Yes' : '', r?.note];
+      }))].map((row) => row.map(cell).join('\t')).join('\n');
+  }
+
+  return { validDay, nextStep, legState, guideStatus, guideRequest, guideSheet, schoolsOf, metresApart, schoolStatus, pickSchools, aroundSchool, schoolSheet, tidyName, scriptOf, writeInFull, khmerFor, englishFor, splitName, toKhmerDigits, lockOf, workOf, dayKey, check, pick, sentToday, carriageways, pointAlong, metresOf, cutAt, projector, nearestOnLine, segmentIntersection, DEFAULTS, ORDER };
 })();
 
 /* SCHOOLS START */
@@ -937,6 +987,93 @@ const ROAD_CHECK_SCHOOLS = {
 };
 /* SCHOOLS END */
 
+/* PHNOM PENH START */
+// Five Phnom Penh schools to check in detail, one direction of the road at a time.
+//
+// From "Satellite report, 9 schools in the Map Help list", 26 December 2026 (page
+// numbers are its pages). Its authors did not visit the schools, so nothing here is
+// a checked fact. Each claim says what kind it is:
+//   says   a published source says it
+//   photo  the report saw it in a photo from the date given
+//   gap    unknown, unclear, or sources disagree
+// `near` is an approximate point that only helps to find the school. It was made with
+// OpenStreetMap data, © OpenStreetMap contributors (ODbL 1.0) and Overture Maps.
+// It is never a sign, a start or an end, and must not be copied into Waze.
+// A copy of tgcloud/lib/phnompenh.js in im4tta/wazekhbot. Change it there.
+
+const ROAD_CHECK_PHNOM_PENH = [
+  {
+    key: 'angre', km: 'សាលា ហ៊ុន សែន ចាក់អង្រែ', en: 'Hun Sen Chak Angre School', road: '2', source: true,
+    where: ['ផ្លូវជាតិលេខ 2, ចាក់អង្រែក្រោម, ខណ្ឌមានជ័យ, ភ្នំពេញ', 'National Road 2, Chak Angre Krom, Mean Chey, Phnom Penh'],
+    near: { lat: 11.5128, lon: 104.9359, page: 18 },
+    dirs: [['a', 'ទៅខាងជើង', 'Going north'], ['b', 'ទៅខាងត្បូង', 'Going south']],
+    claims: [
+      ['says', 19, 'ការងារធ្វើពី 7 កុម្ភៈ ដល់ 5 មីនា 2026 (Fresh News)។', 'Work was done from 7 February to 5 March 2026 (Fresh News).'],
+      ['photo', 20, 'រូបថត 6 មេសា 2026៖ ស្លាក 30 ម៉ោង 6:00-8:00, 11:00-13:00, 16:30-18:00 ថ្ងៃសិក្សា។', 'Photo, 6 April 2026: a 30 sign for 6:00-8:00, 11:00-13:00 and 16:30-18:00 on school days.'],
+      ['photo', 20, 'គំនូសឆ្លងកាត់ 2 និងលេខ 30 លើផ្លូវ។', 'Two crossings, and 30 painted on the road.'],
+      ['gap', 20, 'មិនដឹងកន្លែងចាប់ផ្ដើម និងបញ្ចប់ ឬថាទិសទាំងពីរមានស្លាកឬទេ។', 'Not known: where it starts and ends, and whether both directions have the sign.'],
+      ['gap', 18, 'កុំច្រឡំជាមួយសាលាបឋមសិក្សាចាក់អង្រែលើ ប្រហែល 1.2 គ.ម ខាងជើង។', 'Don’t confuse it with Chak Angre Leu Primary School, about 1.2 km north.'],
+    ],
+    links: [['Fresh News', 'https://m-english.freshnews.com.kh/localnews/69517-2026-04-06-07-05-52.html']],
+  },
+  {
+    key: 'thmey', km: 'សាលាបឋមសិក្សា ភ្នំពេញថ្មី', en: 'Phnom Penh Thmey Primary School', road: '1019', source: true,
+    where: ['ផ្លូវហាណូយ (1019), ខណ្ឌសែនសុខ, ភ្នំពេញ', 'Hanoi Road (1019), Sen Sok, Phnom Penh'],
+    near: { lat: 11.5761, lon: 104.8706, page: 21 },
+    dirs: [['a', 'ទៅខាងជើង', 'Going north'], ['b', 'ទៅខាងត្បូង', 'Going south']],
+    claims: [
+      ['says', 22, 'AKP ថ្ងៃ 18 ធ្នូ 2026៖ តំបន់មានគំនូស កន្លែងចត និងស្លាក ល្បឿនអតិបរមា 30។', 'AKP, 18 December 2026: the zone has markings, parking and signs, with a limit of 30.'],
+      ['photo', 23, 'រូបថត 18 ធ្នូ 2026៖ ស្លាក 30 ម៉ោង 6:00-8:00, 11:00-13:00, 16:30-18:00 ថ្ងៃសិក្សា។', 'Photo, 18 December 2026: a 30 sign for 6:00-8:00, 11:00-13:00 and 16:30-18:00 on school days.'],
+      ['photo', 23, 'គំនូសឆ្លងកាត់ក្រហម 2 និងកន្លែងដាក់សិស្ស។', 'Two red crossings and a place to drop off students.'],
+      ['gap', 23, 'មិនឃើញស្លាកបញ្ចប់ ហើយមិនដឹងចម្ងាយពីមាត់ទ្វារ។', 'No end sign was seen, and its distance from the gate isn’t known.'],
+      ['gap', 23, 'មិនដឹងថាផ្លូវ 1015 និងសាលា Hermann Gmeiner នៅក្នុងតំបន់ឬទេ។', 'Not known: whether Street 1015 and the Hermann Gmeiner school are in the zone.'],
+      ['gap', 22, 'គំនូរដេញថ្លៃខុសពីអ្វីដែលបានសាងសង់។ កុំប្រើចម្ងាយក្នុងគំនូរ។', 'The tender drawing differs from what was built. Don’t use its distances.'],
+    ],
+    links: [['AKP', 'https://akp.gov.kh/kh/post/detail/389985'], ['Sen Sok', 'https://www.facebook.com/sensokdistrict/posts/1521051060204352/']],
+  },
+  {
+    key: 'prekleap', km: 'វិទ្យាល័យ ព្រែកលៀប', en: 'Prek Leap High School', road: '6A', source: true,
+    where: ['ផ្លូវជាតិលេខ 6អា, ខណ្ឌជ្រោយចង្វារ, ភ្នំពេញ', 'National Road 6A, Chroy Changvar, Phnom Penh'],
+    near: { lat: 11.6303, lon: 104.9228, page: 24 },
+    dirs: [['a', 'ទៅខាងជើង', 'Going north'], ['b', 'ទៅខាងត្បូង', 'Going south']],
+    claims: [
+      ['says', 25, 'ក្រសួងសាធារណការថារួចរាល់។ របាយការណ៍អានបានតែចំណងជើង និងសេចក្ដីសង្ខេប។', 'The Ministry of Public Works says it is finished. The report could read only the title and summary.'],
+      ['photo', 26, 'រូបថត 20 ធ្នូ 2026៖ លេខ 30 លើផ្លូវ និងគំនូសឆ្លងកាត់ក្រហម។', 'Photo, 20 December 2026: 30 painted on the road, and a red crossing.'],
+      ['gap', 26, 'មិនឃើញស្លាក 30 ឬម៉ោង។ លេខលើផ្លូវមិនមែនជាស្លាកទេ។', 'No 30 sign and no hours were seen. Paint on the road isn’t a sign.'],
+      ['gap', 26, 'មិនដឹងថាតំបន់គ្របសាលាបឋមសិក្សាព្រែកលៀបដែលនៅជាប់គ្នាឬទេ។', 'Not known: whether the zone covers Prek Leap Primary School next door.'],
+    ],
+    links: [['MPWT', 'https://www.mpwt.gov.kh/kh/press/52622']],
+  },
+  {
+    key: 'viet', km: 'សាលាមិត្តភាពកម្ពុជា-វៀតណាម', en: 'Cambodia-Vietnam Friendship School', road: '217', source: true,
+    also: ['សម្ដេចតេជោ ហ៊ុន សែន ដង្កោ', 'Samdech Techo Hun Sen Dangkor'],
+    where: ['ផ្លូវចំការដូង (217), ខណ្ឌដង្កោ, ភ្នំពេញ', 'Chamkar Doung Road (217), Dangkor, Phnom Penh'],
+    near: { lat: 11.5102, lon: 104.8909, page: 15 },
+    dirs: [['a', 'ទៅខាងជើង', 'Going north'], ['b', 'ទៅខាងត្បូង', 'Going south']],
+    claims: [
+      ['says', 16, 'ការងារធ្វើពី 7 កុម្ភៈ ដល់ 5 មីនា 2026 រួមមានស្លាកល្បឿន (Fresh News)។', 'Work was done from 7 February to 5 March 2026, with speed signs (Fresh News).'],
+      ['photo', 17, 'រូបថត 6 មេសា 2026៖ គំនូសឆ្លងកាត់ 2 និងកោះឈប់ក្រហម។', 'Photo, 6 April 2026: two crossings and red waiting islands.'],
+      ['gap', 17, 'មិនឃើញស្លាក 30 ឬម៉ោង ទោះតារាងទំព័រ 3 សរសេរ 30។', 'No 30 sign and no hours were seen, although the table on page 3 says 30.'],
+      ['gap', 15, 'ក្លោងទ្វារអាចសរសេរឈ្មោះថ្មី។ សូមអានឈ្មោះនៅទីនោះ។', 'The gate may show a newer name. Read it there.'],
+      ['gap', 16, 'ការសាងសង់ឡើងវិញចាប់ផ្ដើម 5 តុលា 2026។ មាត់ទ្វារអាចផ្លាស់ទី។', 'Rebuilding began on 5 October 2026. The gate may move.'],
+    ],
+    links: [['Fresh News', 'https://m-english.freshnews.com.kh/localnews/69517-2026-04-06-07-05-52.html'], ['Viet Nam News', 'https://vietnamnews.vn/society/1765412']],
+  },
+  {
+    key: 'pochen', km: 'សាលា ហ៊ុន សែន ពោធិ៍ចិនតុង', en: 'Hun Sen Pochentong School', road: '', source: false,
+    where: ['មហាវិថីសហព័ន្ធរុស្ស៊ី, សង្កាត់កាកាបទី 1, ភ្នំពេញ', 'Russian Federation Boulevard, Kakab 1, Phnom Penh'],
+    near: { lat: 11.5631, lon: 104.8591, page: 30 },
+    dirs: [['a', 'ទៅខាងកើត', 'Going east'], ['b', 'ទៅខាងលិច', 'Going west']],
+    claims: [
+      ['gap', 31, 'រកមិនឃើញគម្រោង កាលបរិច្ឆេទ ឬល្បឿនទេ។ មានតែអ្នកកែក្នុងស្រុកម្នាក់ប្រាប់។', 'No project, date or speed was found. Only a local editor named it.'],
+      ['photo', 32, 'គំនូសឆ្លងកាត់ធម្មតាមួយ (4 មេសា 2026)។ វាមិនមែនជាភស្តុតាងនៃតំបន់សាលាទេ។', 'One ordinary crossing (4 April 2026). It isn’t proof of a school zone.'],
+      ['gap', 33, 'ជំហានទី 2 របស់រាជធានី (តុលា 2026 ដល់មេសា 2027) មានសាលា 4 ទៀត តែមិនទាន់មានឈ្មោះ។', 'The city’s phase 2 (October 2026 to April 2027) has 4 more schools, not named yet.'],
+    ],
+    links: [],
+  },
+];
+/* PHNOM PENH END */
+
 /* ------------------------------------------------------------------ */
 /* 2. Words: edit the Khmer here, no other part needs to change         */
 /* ------------------------------------------------------------------ */
@@ -983,6 +1120,14 @@ const ROAD_CHECK_TEXT = {
     scAskTitle: 'សំណើដាក់ School Zone', scAskSign: 'ស្លាកតំបន់សាលា៖ ឃើញហើយ', scAskSpeed: 'ល្បឿនលើស្លាក៖ {v}', scAskPlace: 'ទីតាំងស្លាក៖ {url}',
     scHasZone: 'Waze មានតំបន់សាលានៅជិតនេះហើយ។ សូមពិនិត្យវាសិន មុនស្នើ។',
     scDone: 'មានក្នុង Waze ហើយ', scAgain: 'ចាប់ផ្ដើមឡើងវិញ', scBot: 'បើកក្នុង Telegram Bot',
+    zpTab: 'ភ្នំពេញ (5)', zpIntro: 'សាលា 5 នៅភ្នំពេញ ពិនិត្យម្ដងមួយទិស។ អ្វីដែលប្រភពនិយាយ មិនទាន់ជាការពិតដែលបានផ្ទៀងផ្ទាត់ទេ។',
+    zpSource: 'មានប្រភពផ្សាយថារួច។ អ្នកត្រូវពិនិត្យខ្លួនឯង។', zpNoSource: 'មិនច្បាស់៖ រកមិនឃើញប្រភពថាមានតំបន់សាលា។', zpAlso: 'ឈ្មោះមួយទៀត៖ {name}',
+    zpClaims: 'អ្វីដែលប្រភពនិយាយ (មិនទាន់ផ្ទៀងផ្ទាត់)', zpKind: { says: 'ប្រភពនិយាយ', photo: 'ឃើញក្នុងរូបថត', gap: 'មិនច្បាស់' }, zpPage: 'ទំព័រ {n}', zpReport: 'លេខទំព័រ៖ របាយការណ៍ផ្កាយរណប 26 ធ្នូ 2026។ ទីតាំងប្រហាក់ប្រហែលសម្រាប់រកសាលាប៉ុណ្ណោះ៖ © OpenStreetMap contributors (ODbL)។ កុំចម្លងទៅក្នុង Waze។',
+    zpMine: 'អ្វីដែលខ្ញុំបានពិនិត្យ', zpProof: 'អ្នកដឹងដោយរបៀបណា?', zpSite: 'ឃើញនៅទីនោះ', zpPicture: 'ពីរូបភាព', zpAgain: 'ពេលប្ដូរពីរូបភាព ទៅឃើញនៅទីនោះ ចម្លើយត្រូវដាក់ម្ដងទៀត។',
+    zpDay: 'ថ្ងៃដែលឃើញ ឬថ្ងៃថតរូប (ឆ្នាំ-ខែ-ថ្ងៃ)', zpNote: 'ភស្តុតាង៖ ឈ្មោះរូបថត តំណ ឬអ្វីដែលឃើញ', zpSign: 'ទិសនេះមានស្លាកតំបន់សាលាទេ?', zpHours: 'ម៉ោង និងថ្ងៃ ដូចលើស្លាក', zpNoHours: 'គ្មានម៉ោងលើស្លាក',
+    zpStart: 'កន្លែងចាប់ផ្ដើម', zpEnd: 'កន្លែងបញ្ចប់', zpNoEnd: 'មិនឃើញស្លាកបញ្ចប់', zpSame: 'កន្លែងចាប់ផ្ដើម និងបញ្ចប់ដូចគ្នា។ សូមរំកិលផែនទី។',
+    zpState: { '': 'មិនទាន់ពិនិត្យ', part: 'មិនទាន់គ្រប់', pic: 'ពីរូបភាព', y: 'មានស្លាក', n: 'គ្មានស្លាក' }, zpNext: { ev: 'សូមជ្រើសរើសភស្តុតាង។', day: 'សូមដាក់ថ្ងៃឱ្យត្រឹមត្រូវ។', sign: 'សូមឆ្លើយអំពីស្លាក។', speed: 'សូមជ្រើសរើសល្បឿនលើស្លាក។', hours: 'សូមដាក់ម៉ោង ឬចុច «គ្មានម៉ោងលើស្លាក»។', start: 'សូមដាក់កន្លែងចាប់ផ្ដើម។', end: 'សូមដាក់កន្លែងបញ្ចប់។' },
+    zpVisit: 'បានកត់ពីរូបភាព។ សូមទៅមើលផ្ទាល់ មុនស្នើ School Zone។', zpOk: 'ទិសនេះរួចរាល់។', zpAsk: 'ចម្លងសារសុំ School Zone', zpAskHint: 'សារមានតែអ្វីដែលឃើញនៅទីនោះ។ Script មិនផ្ញើវាទេ។', zpClear: 'លុបទិសនេះ', zpSheet: 'ចម្លងកំណត់ត្រាទាំង 5 សម្រាប់ Excel',
     scStatus: { '': 'មិនទាន់ពិនិត្យ', part: 'កំពុងពិនិត្យ', sign: 'មានស្លាក', none: 'គ្មានស្លាក', done: 'មានក្នុង Waze' },
     scSheet: 'ចម្លងចម្លើយសម្រាប់ Excel', scSheetHint: 'បិទភ្ជាប់ក្នុងជួរឈរ 3 ចុងក្រោយនៃសន្លឹក «All schools» ចាប់ពីសាលាទី 1។ វាជំនួសអ្វីដែលមានក្នុងជួរឈរទាំងនោះ។',
     scData: 'ឈ្មោះ៖ បញ្ជីសាលារបស់ក្រសួងអប់រំ 2025-2026។ ទីតាំងប្រហាក់ប្រហែល៖ © OpenStreetMap contributors (ODbL) សម្រាប់រកកន្លែងប៉ុណ្ណោះ។ កុំចម្លងទីតាំងទៅក្នុង Waze។ ចម្លើយរបស់អ្នកនៅក្នុងកម្មវិធីរុករកនេះ។',
@@ -1109,8 +1254,8 @@ const ROAD_CHECK_TEXT = {
     startWords: 'រៀនម្ដងមួយជំហាន ហើយ Script គូសចំណាំឱ្យអ្នក។ បានធ្វើ {n} ក្នុង {m}។',
     startGo: 'បើកជំហានដំបូង',
     startHide: 'មិនបាច់ទេ',
-    newsTitle: 'មានអ្វីថ្មីក្នុងកំណែ 4.1',
-    news: 'ផ្ទាំង «សាលា» មានសាលា 242 កន្លែងជាប់ផ្លូវជាតិ។ មើលម្ដងមួយ កត់ត្រាស្លាក និងល្បឿន រួចចម្លងសារសុំ School Zone។ ពីកំណែ 4៖ ដាក់ឈ្មោះជាអង់គ្លេស និងខ្មែរ មើលបញ្ហាម្ដងមួយដោយ Alt + J ពិនិត្យមុនផ្ញើ រៀនម្ដងមួយជំហាន និងស្វែងរកន័យពាក្យក្នុងកម្មវិធី។ ការកំណត់ចាស់របស់អ្នកនៅដដែល។',
+    newsTitle: 'មានអ្វីថ្មីក្នុងកំណែ 4.2',
+    news: 'សាលា 5 នៅភ្នំពេញ អាចពិនិត្យម្ដងមួយទិស៖ ភស្តុតាង ស្លាក ល្បឿន ម៉ោង កន្លែងចាប់ផ្ដើម និងបញ្ចប់។ ផ្ទាំង «សាលា» មានសាលា 242 កន្លែងជាប់ផ្លូវជាតិ។ មើលម្ដងមួយ កត់ត្រាស្លាក និងល្បឿន រួចចម្លងសារសុំ School Zone។ ពីកំណែ 4៖ ដាក់ឈ្មោះជាអង់គ្លេស និងខ្មែរ មើលបញ្ហាម្ដងមួយដោយ Alt + J ពិនិត្យមុនផ្ញើ រៀនម្ដងមួយជំហាន និងស្វែងរកន័យពាក្យក្នុងកម្មវិធី។ ការកំណត់ចាស់របស់អ្នកនៅដដែល។',
     newsOk: 'យល់ហើយ',
     practiceOn: 'Practice mode៖ អ្វីៗនៅទីនេះមិនត្រូវបានរក្សាទុកទេ។ សាកល្បងដោយសេរី។',
     // Edit
@@ -1430,6 +1575,14 @@ const ROAD_CHECK_TEXT = {
     scAskTitle: 'School Zone request', scAskSign: 'School zone sign: seen', scAskSpeed: 'Speed on the sign: {v}', scAskPlace: 'Place of the sign: {url}',
     scHasZone: 'Waze already has a school zone near here. Check it before you ask.',
     scDone: 'It’s in Waze now', scAgain: 'Start again', scBot: 'Open in the Telegram bot',
+    zpTab: 'Phnom Penh (5)', zpIntro: 'Five schools in Phnom Penh, checked one direction at a time. What sources say isn’t a verified fact yet.',
+    zpSource: 'A published source says it is in place. You still have to check it.', zpNoSource: 'Uncertain: no source was found for a school zone.', zpAlso: 'Also called: {name}',
+    zpClaims: 'What sources say (not verified)', zpKind: { says: 'Source says', photo: 'Seen in a photo', gap: 'Unclear' }, zpPage: 'p. {n}', zpReport: 'Page numbers: satellite report of 26 December 2026. The rough point is only for finding the school: © OpenStreetMap contributors (ODbL). Don’t copy it into Waze.',
+    zpMine: 'What I checked', zpProof: 'How do you know?', zpSite: 'Seen on site', zpPicture: 'From a picture', zpAgain: 'When you change from a picture to a visit, answer again from what you see there.',
+    zpDay: 'Day you saw it, or date of the picture (year-month-day)', zpNote: 'Evidence: photo name, link or what you saw', zpSign: 'Is there a school zone sign in this direction?', zpHours: 'Hours and days, as on the sign', zpNoHours: 'No hours on the sign',
+    zpStart: 'Where it starts', zpEnd: 'Where it ends', zpNoEnd: 'No end sign seen', zpSame: 'The start and the end are the same place. Move the map first.',
+    zpState: { '': 'Not checked', part: 'Not complete', pic: 'From a picture', y: 'Has a sign', n: 'No sign' }, zpNext: { ev: 'Choose the evidence.', day: 'Enter a correct day.', sign: 'Answer about the sign.', speed: 'Choose the speed on the sign.', hours: 'Type the hours, or press “No hours on the sign”.', start: 'Add where it starts.', end: 'Add where it ends.' },
+    zpVisit: 'Recorded from a picture. Go and look before asking for a School Zone.', zpOk: 'This direction is complete.', zpAsk: 'Copy the School Zone request', zpAskHint: 'It holds only what was seen on site. The script doesn’t send it.', zpClear: 'Clear this direction', zpSheet: 'Copy all 5 records for Excel',
     scStatus: { '': 'Not checked', part: 'Started', sign: 'Has a sign', none: 'No sign', done: 'In Waze' },
     scSheet: 'Copy my answers for Excel', scSheetHint: 'Paste into the last 3 columns of the “All schools” sheet, starting at school no. 1. It replaces what is in those columns.',
     scData: 'Names: Ministry of Education school list, 2025-2026. Rough positions: © OpenStreetMap contributors (ODbL), only for finding the place. Don’t copy them into Waze. Your answers stay in this browser.',
@@ -1556,8 +1709,8 @@ const ROAD_CHECK_TEXT = {
     startWords: 'Learn one step at a time. The script ticks each one for you. Done: {n} of {m}.',
     startGo: 'Open the first steps',
     startHide: 'No thanks',
-    newsTitle: 'New in version 4.1',
-    news: 'The Schools tab lists 242 school grounds beside national roads. Go through them one by one, record the sign and speed, and copy a School Zone request. From version 4: name roads in English and Khmer, go through problems one by one with Alt + J, check before you send, learn step by step, and look up editor words. Your old settings are still here.',
+    newsTitle: 'New in version 4.2',
+    news: 'Five Phnom Penh schools can be checked one direction at a time: evidence, sign, speed, hours, start and end. The Schools tab lists 242 school grounds beside national roads. Go through them one by one, record the sign and speed, and copy a School Zone request. From version 4: name roads in English and Khmer, go through problems one by one with Alt + J, check before you send, learn step by step, and look up editor words. Your old settings are still here.',
     newsOk: 'Got it',
     practiceOn: 'Practice mode: nothing here is saved, so try anything.',
     // Edit
@@ -1853,7 +2006,7 @@ function startRoadCheck() {
   const SPEEDS = [20, 30, 40, 50, 60, 70, 80, 90, 100];
   const ALL_CHECKS = RoadCheckCore.ORDER;
   const COLOR_MODES = ['off', 'problems', 'noName', 'noKhmer', 'noSpeed', 'deadEnd', 'unpaved', 'locked'];
-  const NEWS = 4.1; // raise this when a version has news to show
+  const NEWS = 4.2; // raise this when a version has news to show
   const SIZES = [1, 1.15, 1.3];
   const STEPS = Object.keys(ROAD_CHECK_TEXT.en.path);
   const GOALS = [1, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000];
@@ -1867,6 +2020,9 @@ function startRoadCheck() {
     odc: 'https://greasyfork.org/scripts/612920',
   };
   const SCHOOLS = RoadCheckCore.schoolsOf(ROAD_CHECK_SCHOOLS);
+  // Five schools with more detail. Their point only helps to find them, the same as in the long list
+  const FIVE = ROAD_CHECK_PHNOM_PENH.map((g) => ({ ...g, five: true, lat: g.near.lat, lon: g.near.lon, where: { km: g.where[0], en: g.where[1] } }));
+  const PLACES = [...SCHOOLS, ...FIVE];
   const SCHOOL_LAYER = 'Road Check schools';
   const SIGN_SPEEDS = [20, 30, 40, 0]; // 0: the sign shows no speed
   const log = (...args) => console.info('[Road Check]', ...args);
@@ -1885,7 +2041,16 @@ function startRoadCheck() {
     const spot = Array.isArray(a.spot) && a.spot.length === 2 && a.spot.every(Number.isFinite) ? a.spot : null;
     return [key, { sign: ['y', 'n'].includes(a.sign) ? a.sign : '', speed: SIGN_SPEEDS.includes(a.speed) ? a.speed : null, spot, done: a.done === true, note: typeof a.note === 'string' ? a.note.slice(0, 200) : '' }];
   }));
+  /** Records of the five, read back carefully in the same way. */
+  const spotFrom = (x) => (Array.isArray(x) && x.length === 2 && x.every(Number.isFinite) ? x : null);
+  const legFrom = (l) => ({ ev: l.ev, day: typeof l.day === 'string' ? l.day.slice(0, 10) : '', proof: typeof l.proof === 'string' ? l.proof.slice(0, 200) : '', sign: ['y', 'n'].includes(l.sign) ? l.sign : '', speed: SIGN_SPEEDS.includes(l.speed) ? l.speed : null, hours: typeof l.hours === 'string' ? l.hours.slice(0, 120) : null, start: spotFrom(l.start), end: l.end === 'x' ? 'x' : spotFrom(l.end) });
+  const zonesFrom = (list) => Object.fromEntries(FIVE.filter(({ key }) => Object.keys(plain(plain(list)[key])).length).map(({ key, dirs }) => {
+    const r = list[key];
+    const legs = dirs.map(([d]) => d).filter((d) => ['s', 'p'].includes(plain(r[d]).ev)).map((d) => [d, legFrom(r[d])]);
+    return [key, { ...Object.fromEntries(legs), done: r.done === true, note: typeof r.note === 'string' ? r.note.slice(0, 200) : '' }];
+  }));
   const settings = {
+    zones: zonesFrom(saved.zones),
     schools: answersFrom(saved.schools),
     scRoad: SCHOOLS.some((x) => x.road === saved.scRoad) ? saved.scRoad : '',
     scProvince: SCHOOLS.some((x) => x.province === saved.scProvince) ? saved.scProvince : '',
@@ -1921,7 +2086,7 @@ function startRoadCheck() {
 
   const state = { sdk: null, findings: [], open: false, tab: 'check', why: null, active: null, imperial: false, status: 'wait', layer: false, cutLayer: false, cutting: false, segments: [], colorLayer: false, colorCount: 0, selected: [], road: null, draft: {}, types: [], reviews: [], user: null, toast: null,
     all: [], own: [], kind: '', at: 0, practice: false, unsaved: null, pending: 0, address: null, form: null, near: [], sources: new Set(), part: 'path', query: '', lesson: null, step: null, profile: null,
-    school: null, scAt: 0, scFrom: null, scQuery: '', scWaze: null, scLayer: false, scDrawn: '', scBox: null };
+    school: null, scAt: 0, scFrom: null, scQuery: '', scWaze: null, scFive: false, scDir: 'a', scLayer: false, scDrawn: '', scBox: null };
   const edited = new Set(); // roads this person edited, and the roads joined to a junction they edited
   const touched = new Set(); // only the roads this person edited
 
@@ -2367,9 +2532,9 @@ function startRoadCheck() {
   }
 
   /* ---- Schools tab: a list of places to look at, one at a time ---- */
-  const nowSchool = () => SCHOOLS.find((x) => x.key === state.school) || null;
-  const statusOf = (x) => RoadCheckCore.schoolStatus(settings.schools[x.key]);
-  const schoolList = () => RoadCheckCore.pickSchools(SCHOOLS, { road: settings.scRoad, province: settings.scProvince, todo: settings.scTodo, query: state.scQuery, answers: settings.schools, from: state.scFrom });
+  const nowSchool = () => PLACES.find((x) => x.key === state.school) || null;
+  const statusOf = (x) => (x.five ? RoadCheckCore.guideStatus(x, settings.zones[x.key]) : RoadCheckCore.schoolStatus(settings.schools[x.key]));
+  const schoolList = () => (state.scFive ? FIVE : RoadCheckCore.pickSchools(SCHOOLS, { road: settings.scRoad, province: settings.scProvince, todo: settings.scTodo, query: state.scQuery, answers: settings.schools, from: state.scFrom }));
   const kmFar = (x) => { const d = RoadCheckCore.metresApart(state.scFrom, x) / 1000; return t('scFar', { d: d < 10 ? d.toFixed(1) : Math.round(d) }); };
   const signSpeed = (v, lang = settings.lang) => (v ? `${v} km/h` : ROAD_CHECK_TEXT[lang].scNoSpeed);
 
@@ -2380,6 +2545,8 @@ function startRoadCheck() {
 
   /** Moves the map to a school. The point is beside the road, only for finding the place. */
   async function showSchool(x) {
+    state.scFive = x.five === true;
+    if (state.school !== x.key) state.scDir = 'a';
     state.school = x.key;
     state.scAt = Math.max(0, schoolList().indexOf(x));
     state.scWaze = null;
@@ -2459,7 +2626,86 @@ function startRoadCheck() {
     ];
   }
 
+  /* One of the five: what sources say on one side, what this person recorded for each direction on the other */
+  function changeLeg(x, d, change) {
+    const r = { done: false, note: '', ...settings.zones[x.key] };
+    if (change) r[d] = { day: '', proof: '', sign: '', speed: null, hours: null, start: null, end: null, ...r[d], ...change };
+    else delete r[d];
+    r.done = false; // a changed record has to be compared with Waze again
+    settings.zones[x.key] = r;
+    if (!r.note && !x.dirs.some(([k]) => r[k])) delete settings.zones[x.key];
+    persist();
+    render();
+  }
+
+  async function useMiddleFor(x, d, part) {
+    const at = await quietly(mapMiddle, null);
+    const l = settings.zones[x.key]?.[d];
+    if (!l) return;
+    if (!at || RoadCheckCore.metresApart(at, x) > 1500) return void toast(t('scSpotFar'));
+    if (RoadCheckCore.metresApart(at, x) < 2) return void toast(t('scSpotSame'));
+    const other = l[part === 'start' ? 'end' : 'start'];
+    if (Array.isArray(other) && RoadCheckCore.metresApart(at, { lon: other[0], lat: other[1] }) < 2) return void toast(t('zpSame'));
+    changeLeg(x, d, { [part]: [Number(at.lon.toFixed(5)), Number(at.lat.toFixed(5))] });
+  }
+
+  function guideCard(x) {
+    const n = settings.lang === 'km' ? 0 : 1;
+    const other = settings.lang === 'km' ? 'en' : 'km';
+    const r = settings.zones[x.key] || {};
+    const d = state.scDir;
+    const l = r[d] || {};
+    const states = x.dirs.map(([k]) => RoadCheckCore.legState(r[k]));
+    const step = RoadCheckCore.nextStep(r[d]);
+    const status = statusOf(x);
+    const chip = (label, on, change, k) => el('button', { type: 'button', 'data-k': `zp-${k}`, 'aria-pressed': String(on), onclick: () => changeLeg(x, d, change) }, label);
+    const field = (label, ...inside) => el('div', { class: 'field' }, el('span', {}, label), inside);
+    const typed = (key, label, value, change, props = {}) => el('label', { class: 'fieldtext', style: 'margin:10px 0 0' }, el('span', {}, label), el('input', { type: 'text', 'data-k': `zp-${key}`, value, ...props, oninput: (e) => change(e.target.value) }));
+    const kmButton = button(t('scCopyKm'), () => copyText(x.km, kmButton, 'scCopyKm'), { 'data-k': 'sc-km' });
+    const enButton = button(t('scCopyEn'), () => copyText(x.en, enButton, 'scCopyEn'), { 'data-k': 'sc-en' });
+    const askButton = button(t('zpAsk'), () => copyText(RoadCheckCore.guideRequest(x, r, ([lon, lat]) => linkFor({ ids: [], lon, lat })), askButton, 'zpAsk'), { class: 'fix', 'data-k': 'zp-ask' });
+    const spot = (part, label) => field(label, el('div', { class: 'btns' }, button(t('scSpotGo'), () => useMiddleFor(x, d, part), { 'data-k': `zp-${part}` }),
+      part === 'end' && el('div', { class: 'chips' }, chip(t('zpNoEnd'), l.end === 'x', { end: 'x' }, 'noend'))),
+    el('p', { class: 'small', style: 'margin:4px 0 0' }, Array.isArray(l[part]) ? `✓ ${t('scSpotOk')}: ${l[part][1]}, ${l[part][0]}` : t('scSpotHint')));
+    return el('article', { class: 'card active' },
+      el('h2', {}, x[settings.lang]),
+      el('p', { class: 'sub', lang: other }, x[other]),
+      el('p', { class: 'sub' }, x.where[settings.lang]),
+      x.also && el('p', { class: 'sub' }, t('zpAlso', { name: x.also[n] })),
+      el('p', { class: x.source ? 'sub' : 'warnline' }, t(x.source ? 'zpSource' : 'zpNoSource')),
+      el('div', { class: 'btns' }, button(t('show'), () => showSchool(x), { class: 'main', 'data-k': 'sc-show' }), button(t('street3d'), () => streetView(x), { 'data-k': 'sc-street' }), kmButton, enButton),
+      el('h3', {}, t('zpClaims')),
+      el('ul', { class: 'list2' }, x.claims.map(([kind, page, ...text]) => el('li', {}, el('span', {}, el('strong', {}, words().zpKind[kind]), ` (${t('zpPage', { n: page })}): ${text[n]}`)))),
+      el('p', { class: 'small' }, x.links.map(([name, url]) => [link(url, name), ' · ']), t('zpReport')),
+      el('h3', {}, t('scWaze')), wazeHas(x),
+      el('h3', {}, t('zpMine')),
+      el('div', { class: 'seg', style: 'margin-top:6px' }, x.dirs.map((dir, i) => el('button', { type: 'button', 'data-k': `zp-dir-${dir[0]}`, 'aria-pressed': String(dir[0] === d), onclick: () => { state.scDir = dir[0]; render(); } }, dir[n + 1], el('span', { class: 'small', style: 'display:block' }, words().zpState[states[i]])))),
+      field(t('zpProof'), el('div', { class: 'chips' }, chip(t('zpSite'), l.ev === 's', l.ev === 's' ? {} : { ev: 's', day: RoadCheckCore.dayKey(new Date()), proof: '', sign: '', speed: null, hours: null, start: null, end: null }, 'site'), chip(t('zpPicture'), l.ev === 'p', l.ev === 'p' ? {} : { ev: 'p', day: '', proof: '' }, 'picture')), l.ev === 'p' && el('p', { class: 'small', style: 'margin:4px 0 0' }, t('zpAgain'))),
+      l.ev && [
+        typed('day', t('zpDay'), l.day, (v) => changeLeg(x, d, { day: v.trim() }), { maxlength: 10, placeholder: RoadCheckCore.dayKey(new Date()) }),
+        typed('proof', t('zpNote'), l.proof, (v) => changeLeg(x, d, { proof: v }), { maxlength: 200 }),
+        field(t('zpSign'), el('div', { class: 'chips' }, chip(t('scYes'), l.sign === 'y', { sign: 'y' }, 'yes'), chip(t('scNo'), l.sign === 'n', { sign: 'n', speed: null, hours: null, start: null, end: null }, 'no'))),
+      ],
+      l.sign === 'y' && [
+        field(t('scSpeed'), el('div', { class: 'chips' }, SIGN_SPEEDS.map((v) => chip(v ? String(v) : t('scNoSpeed'), l.speed === v, { speed: v }, `speed-${v}`)))),
+        typed('hours', t('zpHours'), l.hours || '', (v) => changeLeg(x, d, { hours: v || null }), { maxlength: 120 }),
+        el('div', { class: 'chips', style: 'margin-top:6px' }, chip(t('zpNoHours'), l.hours === '', { hours: '' }, 'nohours')),
+        spot('start', t('zpStart')), spot('end', t('zpEnd')),
+      ],
+      l.ev && el('div', { class: 'note', role: 'status' }, step ? words().zpNext[step] : l.ev === 'p' ? t('zpVisit') : l.sign === 'n' ? t('scNoSign') : t('zpOk')),
+      l.ev && button(t('zpClear'), () => changeLeg(x, d, null), { 'data-k': 'zp-clear' }),
+      states.includes('y') && el('div', { class: 'note' }, state.scWaze?.zones?.length ? el('strong', {}, t('scHasZone')) : null, el('div', {}, t('zpAskHint')), el('div', { class: 'btns' }, askButton, status === 'sign' && button(t('scDone'), () => { settings.zones[x.key].done = true; persist(); render(); }, { 'data-k': 'zp-done' }))),
+      typed('note', t('scNote'), r.note || '', (v) => {
+        settings.zones[x.key] = { done: false, ...settings.zones[x.key], note: v };
+        if (!v && !x.dirs.some(([k]) => settings.zones[x.key][k])) delete settings.zones[x.key];
+        persist();
+      }, { maxlength: 200 }),
+      el('p', { class: 'small', style: 'margin:8px 0 0' }, link(LINKS.forum, t('openForum')), ' · ', link(`https://t.me/wazekhbot?start=sc_${x.key}`, t('scBot'))),
+    );
+  }
+
   function schoolCard(x) {
+    if (x.five) return guideCard(x);
     const a = settings.schools[x.key] || {};
     const status = statusOf(x);
     const other = settings.lang === 'km' ? 'en' : 'km';
@@ -2495,7 +2741,7 @@ function startRoadCheck() {
     const list = schoolList();
     const x = nowSchool();
     const i = list.indexOf(x);
-    box.replaceChildren(el('div', { class: 'bar' }, el('strong', { role: 'status' }, t('scCount', { n: list.length, d: SCHOOLS.filter((y) => !['', 'part'].includes(statusOf(y))).length }))));
+    box.replaceChildren(el('div', { class: 'bar' }, el('strong', { role: 'status' }, t('scCount', { n: list.length, d: (state.scFive ? FIVE : SCHOOLS).filter((y) => !['', 'part'].includes(statusOf(y))).length }))));
     if (!list.length) box.append(el('div', { class: 'note' }, t('scNone')));
     else {
       box.append(el('div', { class: 'flow' }, el('span', { role: 'status' }, i < 0 ? t('pressNext') : t('position', { i: i + 1, n: list.length })),
@@ -2505,7 +2751,7 @@ function startRoadCheck() {
     const from = Math.floor(Math.max(0, i) / 20) * 20;
     box.append(el('div', { class: 'list' }, list.slice(from, from + 20).filter((y) => y !== x).map((y) =>
       el('button', { type: 'button', class: 'one', 'data-k': `sc-${y.key}`, onclick: () => showSchool(y) },
-        el('span', {}, y[settings.lang], el('span', { class: 'small', style: 'display:block' }, `${t('scRoad')} ${y.road} · ${y.where[settings.lang]}${state.scFrom ? ` · ${kmFar(y)}` : ''}`)),
+        el('span', {}, y[settings.lang], el('span', { class: 'small', style: 'display:block' }, `${y.five ? '' : `${t('scRoad')} ${y.road} · `}${y.where[settings.lang]}${state.scFrom && !y.five ? ` · ${kmFar(y)}` : ''}`)),
         statusOf(y) && el('span', { class: `tag ${statusOf(y)}` }, words().scStatus[statusOf(y)])))));
     if (list.length > 20 && !from) box.append(el('p', { class: 'small' }, t('scMore', { n: 20 })));
   }
@@ -2517,21 +2763,25 @@ function startRoadCheck() {
     const roads = [...new Set(SCHOOLS.map((x) => x.road))].sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b));
     const lang = settings.lang === 'km' ? 0 : 1;
     const provinces = Object.entries(ROAD_CHECK_SCHOOLS.provinces).sort((a, b) => a[1][lang].localeCompare(b[1][lang], settings.lang));
-    const near = async () => { state.scFrom = await quietly(mapMiddle, null); state.school = null; render(); };
+    const near = async () => { state.scFrom = await quietly(mapMiddle, null); state.scFive = false; state.school = null; render(); };
+    const fiveButton = button(t('zpSheet'), () => copyText(RoadCheckCore.guideSheet(FIVE, settings.zones), fiveButton, 'zpSheet'), { class: 'wide', 'data-k': 'zp-sheet' });
     const sheetButton = button(t('scSheet'), () => copyText(RoadCheckCore.schoolSheet(SCHOOLS, settings.schools), sheetButton, 'scSheet'), { class: 'wide', 'data-k': 'sc-sheet' });
-    body.append(
-      el('p', { class: 'small', style: 'margin:0 0 8px' }, t('scIntro')),
+    body.append(...[
+      el('p', { class: 'small', style: 'margin:0 0 8px' }, t(state.scFive ? 'zpIntro' : 'scIntro')),
       el('div', { class: 'seg' },
-        el('button', { type: 'button', 'data-k': 'sc-best', 'aria-pressed': String(!state.scFrom), onclick: () => { state.scFrom = null; state.school = null; render(); } }, t('scBest')),
-        el('button', { type: 'button', 'data-k': 'sc-near', title: t('scNearAgain'), 'aria-pressed': String(!!state.scFrom), onclick: near }, t('scNear'))),
+        el('button', { type: 'button', 'data-k': 'sc-best', 'aria-pressed': String(!state.scFrom && !state.scFive), onclick: () => { state.scFrom = null; state.scFive = false; state.school = null; render(); } }, t('scBest')),
+        el('button', { type: 'button', 'data-k': 'sc-near', title: t('scNearAgain'), 'aria-pressed': String(!!state.scFrom && !state.scFive), onclick: near }, t('scNear')),
+        el('button', { type: 'button', 'data-k': 'sc-five', 'aria-pressed': String(state.scFive), onclick: () => { state.scFive = true; state.school = null; render(); } }, t('zpTab'))),
+      !state.scFive && [
       el('select', { class: 'pickone', 'data-k': 'sc-road', 'aria-label': t('scRoad'), value: settings.scRoad, onchange: change('scRoad') }, el('option', { value: '' }, t('scAllRoads')), roads.map((r) => el('option', { value: r }, t('scRoadN', { r, n: count('road', r) })))),
       el('select', { class: 'pickone', 'data-k': 'sc-province', 'aria-label': t('scProvince'), value: settings.scProvince, onchange: change('scProvince') }, el('option', { value: '' }, t('scAllProvinces')), provinces.map(([id, names]) => el('option', { value: id }, `${names[lang]} (${count('province', id)})`))),
       el('input', { type: 'search', 'data-k': 'sc-search', 'aria-label': t('scSearch'), placeholder: t('scSearch'), value: state.scQuery, oninput: (e) => { state.scQuery = e.target.value; state.school = null; fillSchools(box); drawSchools(); } }),
       el('label', {}, el('input', { type: 'checkbox', 'data-k': 'sc-todo', checked: settings.scTodo, onchange: (e) => { settings.scTodo = e.target.checked; persist(); render(); } }), el('span', {}, t('scTodo'))),
+      ],
       el('label', {}, el('input', { type: 'checkbox', 'data-k': 'sc-map', checked: settings.scMap, onchange: (e) => showAllSchools(e.target.checked) }), el('span', {}, t('scMap'))),
       box,
-      el('div', { style: 'margin-top:12px' }, sheetButton, el('p', { class: 'small' }, t('scSheetHint')), el('p', { class: 'small' }, t('scData'))),
-    );
+      el('div', { style: 'margin-top:12px' }, state.scFive ? fiveButton : [sheetButton, el('p', { class: 'small' }, t('scSheetHint')), el('p', { class: 'small' }, t('scData'))]),
+    ].flat().filter(Boolean));
     fillSchools(box);
   }
 
@@ -2548,7 +2798,7 @@ function startRoadCheck() {
     const { sdk } = state;
     if (!sdk) return;
     const now = state.open && state.tab === 'schools' ? state.school : null;
-    const shown = SCHOOLS.filter((x) => settings.scMap || x.key === now);
+    const shown = PLACES.filter((x) => (settings.scMap && !!x.five === state.scFive) || x.key === now);
     const key = JSON.stringify([settings.lang, now, shown.map((x) => x.key + statusOf(x))]);
     if (key === state.scDrawn || (!shown.length && !state.scLayer)) return;
     state.scDrawn = key;
@@ -3616,7 +3866,7 @@ function startRoadCheck() {
     for (const name of ['wme-map-move-end', 'wme-map-data-loaded']) on(name, () => lookAround());
     on('wme-layer-checkbox-toggled', (x) => { if (x?.name && x.name === state.scBox) showAllSchools(x.checked === true, true); });
     on('wme-layer-feature-clicked', (x) => {
-      const school = x?.layerName === SCHOOL_LAYER && SCHOOLS.find((y) => `school-${y.key}` === x.featureId);
+      const school = x?.layerName === SCHOOL_LAYER && PLACES.find((y) => `school-${y.key}` === x.featureId);
       if (!school) return;
       state.scQuery = '';
       Object.assign(settings, { scRoad: '', scProvince: '' });
@@ -3701,5 +3951,5 @@ function startRoadCheck() {
   });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { RoadCheckCore, ROAD_CHECK_TEXT, ROAD_CHECK_SCHOOLS };
+if (typeof module !== 'undefined' && module.exports) module.exports = { RoadCheckCore, ROAD_CHECK_TEXT, ROAD_CHECK_SCHOOLS, ROAD_CHECK_PHNOM_PENH };
 else if (!document.getElementById('road-check-host')) startRoadCheck();

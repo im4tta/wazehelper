@@ -1,7 +1,7 @@
 /* The checks on their own, with no page and no editor. Run: node --test tests/checks.test.cjs */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { RoadCheckCore: C, ROAD_CHECK_TEXT: TEXT, ROAD_CHECK_SCHOOLS } = require('../road-check.user.js');
+const { RoadCheckCore: C, ROAD_CHECK_TEXT: TEXT, ROAD_CHECK_SCHOOLS, ROAD_CHECK_PHNOM_PENH: FIVE } = require('../road-check.user.js');
 const { at } = require('./mock-editor.cjs');
 
 /** Builds roads from short lines such as {id, from, to, line: [[x, y], ...]}, in metres. Junctions follow from the roads. */
@@ -275,4 +275,42 @@ test('schools: the copy for a spreadsheet has one line for every school, in list
   assert.equal(lines.length, 242);
   assert.ok(lines.every((l) => l.split('\t').length === 3));
   assert.deepEqual(lines.slice(0, 4), ['Sign, 30 km/h\tYes\tby the gate', "No sign\t\t'=1+1", 'Sign, no speed\t\t', '\t\t']);
+});
+
+const NOW = new Date(2026, 11, 28, 12);
+const seen = { ev: 's', day: '2026-12-28', proof: 'photo 12', sign: 'y', speed: 30, hours: '6:00-8:00 school days', start: [104.9365, 11.511], end: 'x' };
+
+test('Phnom Penh: five schools, every claim with a kind, a page and both languages', () => {
+  assert.deepEqual(FIVE.map((g) => g.key), ['angre', 'thmey', 'prekleap', 'viet', 'pochen']);
+  for (const g of FIVE) {
+    assert.ok(g.near.page && g.dirs.length === 2 && g.claims.some(([kind]) => kind === 'gap'));
+    for (const [kind, page, km, en] of g.claims) assert.ok(TEXT.en.zpKind[kind] && TEXT.km.zpKind[kind] && page <= 36 && /[\u1780-\u17ff]/.test(km) && en.length > 10);
+  }
+});
+
+test('Phnom Penh: a direction is complete only with evidence, a real day and every answer', () => {
+  const without = (k, v = null) => C.nextStep({ ...seen, [k]: v }, NOW);
+  assert.equal(C.nextStep(seen, NOW), null);
+  assert.deepEqual([without('ev'), without('day', '2026-02-30'), without('day', '2026-12-30'), without('sign'), without('speed'), without('hours'), without('hours', '  '), without('start'), without('end')],
+    ['ev', 'day', 'day', 'sign', 'speed', 'hours', 'hours', 'start', 'end']);
+  assert.equal(C.nextStep({ ...seen, hours: '', speed: 0 }, NOW), null, 'no hours and no speed on the sign are answers');
+  assert.deepEqual([C.legState(null, NOW), C.legState({ ev: 's' }, NOW), C.legState({ ...seen, ev: 'p' }, NOW), C.legState(seen, NOW), C.legState({ ev: 's', day: '2026-12-28', sign: 'n' }, NOW)], ['', 'part', 'pic', 'y', 'n']);
+  const g = FIVE[0];
+  const none = { ev: 's', day: '2026-12-28', sign: 'n' };
+  assert.deepEqual([undefined, { a: seen }, { a: seen, b: none }, { a: none, b: none }, { a: seen, b: { ...seen, ev: 'p' } }, { a: seen, b: seen, done: true }].map((r) => C.guideStatus(g, r, NOW)), ['', 'part', 'sign', 'none', 'part', 'done']);
+});
+
+test('Phnom Penh: the request gives only what was seen on site, and the sheet shows how complete each line is', () => {
+  const g = FIVE[0];
+  const link = ([lon, lat]) => `L${lat},${lon}`;
+  const text = C.guideRequest(g, { a: seen, b: { ...seen, ev: 'p', hours: 'PICTURE HOURS' } }, link, NOW);
+  assert.match(text, /Going north: seen on site 2026-12-28\.\n- Speed on the sign: 30 km\/h\n- Hours on the sign: 6:00-8:00 school days\n- Start: L11\.511,104\.9365\n- End: no end sign seen\n- Evidence: photo 12/);
+  assert.match(text, /Going south: not checked on site yet\./);
+  assert.doesNotMatch(text, /PICTURE HOURS/);
+  assert.ok(!text.includes(String(g.near.lat)), 'never the rough point');
+  const lines = C.guideSheet(FIVE, { angre: { a: { ...seen, proof: '=1+1\tx' }, note: 'n' } }, NOW).split('\n').map((l) => l.split('\t'));
+  assert.equal(lines.length, 11);
+  assert.ok(lines.every((l) => l.length === 13));
+  assert.deepEqual(lines[1], ['Hun Sen Chak Angre School', 'Going north', 'Seen on site', 'On site', '2026-12-28', "'=1+1 x", 'Yes', '30', '6:00-8:00 school days', '11.511, 104.9365', 'No end sign seen', '', 'n']);
+  assert.equal(lines[2][2], 'Not checked');
 });
