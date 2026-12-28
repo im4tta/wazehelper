@@ -2,7 +2,7 @@
 // @name         Road Check for Waze Map Editor (ពិនិត្យផ្លូវ)
 // @name:km      ពិនិត្យផ្លូវ សម្រាប់ Waze Map Editor
 // @namespace    https://github.com/im4tta
-// @version      4.2.0
+// @version      4.3.0
 // @description  Helps Khmer map editors find road mistakes, fix one road at a time, write road names in English and Khmer, and learn step by step. Khmer and English. It never saves or sends for you. Unofficial.
 // @description:km  ជួយអ្នកកែផែនទីខ្មែររកកំហុសលើផ្លូវ កែម្ដងមួយផ្លូវ ដាក់ឈ្មោះផ្លូវជាអង់គ្លេស និងខ្មែរ ហើយរៀនម្ដងមួយជំហាន។ មានភាសាខ្មែរ និងអង់គ្លេស។ មិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។ មិនមែនជាកម្មវិធីផ្លូវការរបស់ Waze ទេ។
 // @author       Meta (Neural Collective)
@@ -29,6 +29,7 @@
  *   - lists the suggestions that wait for review in the area you have open
  *   - lists public schools beside national roads to look at, and what Waze already has near each one.
  *     The list is inside this file. It never says that a school zone exists, and it can't add one
+ *   - goes one by one through a list of places that you import from a file or paste. The list stays in this browser
  *
  * What it changes, and only when you press a button
  *   - one road at a time: its names, Street to None, road type, speed limit, unpaved
@@ -676,6 +677,229 @@ const RoadCheckCore = (() => {
     }).join('\n');
   }
 
+  /* ---- lists that the person brings: from a file or pasted ---- */
+  const MAX_ITEMS = 5000;
+  const oneLine = (x, max = 400) => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const goodPoint = (lat, lon) => Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 85 && Math.abs(lon) <= 180 && (lat !== 0 || lon !== 0);
+
+  /** The place and roads in a link to the Waze editor or app, or null. */
+  function placeInLink(text) {
+    const m = /https:\/\/(?:www\.|beta\.)?waze\.com\/[^\s"'<>]+/i.exec(text || '');
+    if (!m) return null;
+    let q;
+    try { q = new URL(m[0].replace(/&amp;/g, '&')).searchParams; } catch { return null; }
+    const [lat, lon] = q.get('ll') ? q.get('ll').split(',').map(Number) : [q.get('lat'), q.get('lon')].map((x) => (x ? Number(x) : NaN));
+    return goodPoint(lat, lon) ? { lat, lon, ids: (q.get('segments') || '').split(',').filter((x) => /^\d{1,15}$/.test(x)).map(Number).slice(0, 50) } : null;
+  }
+
+  // What the first line of an item says, the best column first
+  const TITLES = [/^(title|issue|problem)$/i, /^sign$/i, /^(type|kind|what)$/i, /^limit\b|^speed( limit)?$/i, /^surface$/i, /^(name|note)$/i];
+  const MINE = /^(seen on site|done in waze|my notes)$/i;
+
+  /** Rows of a table become items. links: `${row}` -> the links in that row. */
+  function itemsFromRows(rows, sheet = '', links = {}) {
+    const find = (names) => (row) => (row || []).findIndex((x) => names.test(oneLine(x)));
+    const latOf = find(/^(lat|latitude|y)$/i), lonOf = find(/^(lon|lng|long|longitude|x)$/i);
+    const rowLink = (i) => [...(links[i] || []), ...(rows[i] || [])].map((x) => placeInLink(String(x ?? ''))).find(Boolean);
+    let head = rows.findIndex((r, i) => i < 30 && latOf(r) >= 0 && lonOf(r) >= 0);
+    const byLink = head < 0;
+    if (byLink) head = rows.findIndex((r, i) => rowLink(i)) - 1;
+    if (byLink && head < -1) return [];
+    const names = (rows[head] || []).map((x) => oneLine(x, 80));
+    const [la, lo] = byLink ? [-1, -1] : [latOf(names), lonOf(names)];
+    const col = (rx) => names.findIndex((x) => rx.test(x));
+    const items = [], seen = new Map();
+    for (let i = head + 1; i < rows.length && items.length < MAX_ITEMS; i++) {
+      const r = rows[i] || [];
+      const cell = (k) => (k < 0 ? '' : oneLine(r[k]));
+      const own = byLink || cell(la) === '' || cell(lo) === '' ? null : { lat: Number(cell(la)), lon: Number(cell(lo)) };
+      const link = rowLink(i);
+      const at = own && goodPoint(own.lat, own.lon) ? own : link;
+      if (!at) continue;
+      const best = TITLES.map(col).find((k) => k >= 0 && cell(k));
+      const word = best === undefined ? names.map((_, k) => k).find((k) => k !== la && k !== lo && cell(k) && !placeInLink(cell(k))) : best;
+      const title = word === undefined ? '' : /^[\d.]+$/.test(cell(word)) ? `${names[word]}: ${cell(word)}` : cell(word);
+      const under = [/^road$/i, /^name$/i, /^(at|about|from)$/i, /^to$/i].map(col).filter((k) => k !== word);
+      const sub = under.map(cell).filter(Boolean).join(' · ');
+      const facts = names.map((n, k) => [n, cell(k)]).filter(([n, v], k) => n && v && k !== la && k !== lo && k !== word && !under.includes(k) && !MINE.test(n) && !/^open\b|^google street|^waze editor$/i.test(n) && !placeInLink(v));
+      const base = [sheet, title, sub, at.lat.toFixed(5), at.lon.toFixed(5)].join('|');
+      const again = (seen.get(base) || 0) + 1;
+      seen.set(base, again);
+      items.push({ id: again > 1 ? `${base}|${again}` : base, row: i, group: sheet, road: cell(col(/^road$/i)).slice(0, 40), title, sub, facts, lat: at.lat, lon: at.lon, ids: link?.ids || [] });
+    }
+    return items;
+  }
+
+  /** Text with tabs, commas or semicolons between the columns, with quotes as in a CSV file. */
+  function rowsFromText(text) {
+    const first = text.slice(0, 4000).split('\n').find((x) => /lat/i.test(x)) || text.split('\n', 1)[0];
+    const by = ['\t', ';', ','].map((c) => [first.split(c).length, c]).sort((a, b) => b[0] - a[0])[0][1];
+    const rows = [[]];
+    let cell = '', quoted = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (quoted) { if (c !== '"') cell += c; else if (text[i + 1] === '"') { cell += '"'; i++; } else quoted = false; }
+      else if (c === '"' && !cell) quoted = true;
+      else if (c === by || c === '\n') { rows.at(-1).push(cell); cell = ''; if (c === '\n') rows.push([]); }
+      else if (c !== '\r') cell += c;
+    }
+    rows.at(-1).push(cell);
+    return rows;
+  }
+
+  function itemsFromJson(j) {
+    if (j?.type !== 'FeatureCollection' || !Array.isArray(j.features)) return [];
+    const bot = j.source === 'waze-kh-help';
+    const text = (x) => (x === null || x === undefined || typeof x === 'object' ? '' : oneLine(x));
+    return j.features.slice(0, MAX_ITEMS).flatMap((f, i) => {
+      const [lon, lat] = f?.geometry?.type === 'Point' ? f.geometry.coordinates || [] : [];
+      if (!goodPoint(lat, lon)) return [];
+      const p = f.properties && typeof f.properties === 'object' ? f.properties : {};
+      const title = text(p.title) || text(p.name) || text(p.type) || `#${i + 1}`;
+      const photos = (Array.isArray(p.photos) ? p.photos : []).map((x) => text(x?.name)).filter(Boolean).join(', ');
+      const facts = bot
+        ? [['Note', text(p.note)], ['Noted', text(p.noted_at).slice(0, 10)], ['Accuracy', p.accuracy_m ? `±${text(p.accuracy_m)} m` : ''], ['Pictures', oneLine(photos)]].filter(([, v]) => v)
+        : Object.entries(p).map(([k, v]) => [oneLine(k, 80), text(v)]).filter(([k, v]) => v && v !== title && !placeInLink(v) && k !== 'id').slice(0, 30);
+      return [{ id: `${text(p.id) || text(f.id) || i}|${bot ? text(p.noted_at) : [lat, lon].map((x) => x.toFixed(5))}`, row: i, group: '', road: '', title, sub: '', facts, lat, lon, ids: placeInLink(text(p.link))?.ids || [], done: p.done === true }];
+    });
+  }
+
+  /** Anything that is text: GeoJSON, a table, or one link or "lat, lon" a line. */
+  function itemsFromText(text) {
+    text = String(text).replace(/^\ufeff/, '');
+    if (/^\s*\{/.test(text)) { try { return itemsFromJson(JSON.parse(text)); } catch { return []; } }
+    const rows = rowsFromText(text);
+    if (rows.slice(0, 30).some((r) => r.some((x) => /^(lat|latitude)$/i.test(x.trim())))) return itemsFromRows(rows);
+    return text.split(/\r?\n/).slice(0, MAX_ITEMS).flatMap((line, i) => {
+      const link = placeInLink(line);
+      const m = link ? null : /(-?\d{1,2}\.\d{3,})\s*[,;\s]\s*(-?\d{1,3}\.\d{3,})/.exec(toLatinDigits(line));
+      const at = link || (m && goodPoint(Number(m[1]), Number(m[2])) ? { lat: Number(m[1]), lon: Number(m[2]), ids: [] } : null);
+      if (!at) return [];
+      const title = oneLine((link ? line.replace(/https?:\/\/\S+/g, ' ') : toLatinDigits(line).replace(m[0], ' ')).replace(/^[\s,;:-]+|[\s,;:-]+$/g, ''), 200);
+      return [{ id: `${at.lat.toFixed(5)}|${at.lon.toFixed(5)}|${at.ids.join()}|${title}`, row: i, group: '', road: '', title: title || (at.ids.length ? `#${at.ids.join(', #')}` : `${at.lat.toFixed(5)}, ${at.lon.toFixed(5)}`), sub: '', facts: [], lat: at.lat, lon: at.lon, ids: at.ids }];
+    });
+  }
+
+  const unescapeXml = (s) => s.replace(/&(?:#x([\da-f]{1,6})|#(\d{1,7})|(\w+));/gi, (all, hex, dec, name) => {
+    if (name) return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[name] ?? all;
+    const code = hex ? parseInt(hex, 16) : Number(dec);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+  });
+  const attr = (tag, name) => { const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*"([^"]*)"`).exec(tag); return m ? unescapeXml(m[1]) : ''; };
+  const textIn = (xml) => [...xml.replace(/<rPh[\s>][\s\S]*?<\/rPh>/g, '').matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => unescapeXml(m[1])).join('');
+  const columnOf = (ref) => [...ref.replace(/\d+$/, '')].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
+
+  /** The files inside a zip. inflate: compressed bytes and the most bytes to give back -> bytes. */
+  async function unzip(bytes, inflate, wanted) {
+    const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let end = bytes.length - 22;
+    while (end >= 0 && end > bytes.length - 66000 && v.getUint32(end, true) !== 0x06054b50) end--;
+    if (end < 0 || v.getUint32(end, true) !== 0x06054b50) throw new Error('not a zip file');
+    const out = {};
+    let left = 60000000; // in all, so that a small file can't fill the memory
+    for (let i = 0, at = v.getUint32(end + 16, true); i < v.getUint16(end + 10, true) && v.getUint32(at, true) === 0x02014b50; i++) {
+      const [how, size, nameLength, extra, comment, start] = [v.getUint16(at + 10, true), v.getUint32(at + 20, true), v.getUint16(at + 28, true), v.getUint16(at + 30, true), v.getUint16(at + 32, true), v.getUint32(at + 42, true)];
+      const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength));
+      if (wanted.test(name)) {
+        const from = start + 30 + v.getUint16(start + 26, true) + v.getUint16(start + 28, true);
+        const part = bytes.subarray(from, from + size);
+        const data = how === 0 ? part : how === 8 ? await inflate(part, left) : null;
+        if (!data || data.length > left) throw new Error('a part that cannot be read');
+        left -= data.length;
+        out[name] = new TextDecoder().decode(data);
+      }
+      at += 46 + nameLength + extra + comment;
+    }
+    return out;
+  }
+
+  /** An Excel file: every sheet whose rows have a place. */
+  async function itemsFromXlsx(bytes, inflate) {
+    const files = await unzip(bytes, inflate, /^xl\/(workbook\.xml|sharedStrings\.xml|_rels\/workbook\.xml\.rels|worksheets\/[^/]+\.xml|worksheets\/_rels\/[^/]+\.rels)$/);
+    const relations = (xml) => Object.fromEntries([...(xml || '').matchAll(/<Relationship\s([^>]*)>/g)].map((m) => [attr(m[1], 'Id'), attr(m[1], 'Target')]));
+    const shared = [...(files['xl/sharedStrings.xml'] || '').matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)].map((m) => textIn(m[1]));
+    const targets = relations(files['xl/_rels/workbook.xml.rels']);
+    const items = [];
+    for (const [, tag] of (files['xl/workbook.xml'] || '').matchAll(/<sheet\s([^>]*)>/g)) {
+      const path = (targets[attr(tag, 'r:id')] || '').replace(/^\/?(xl\/)?/, 'xl/');
+      const xml = files[path];
+      if (!xml || /hidden/i.test(attr(tag, 'state'))) continue;
+      const rows = [], links = {};
+      for (const [, open, inside] of xml.matchAll(/<row\s([^>]*)>([\s\S]*?)<\/row>/g)) {
+        const i = Number(attr(open, 'r')) - 1;
+        if (!(i >= 0 && i < 100000)) continue;
+        const row = rows[i] = [];
+        for (const [, c, value] of inside.matchAll(/<c\s([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+          const k = columnOf(attr(c, 'r'));
+          if (!value || !(k >= 0 && k < 200)) continue;
+          const type = attr(c, 't');
+          const v = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(value)?.[1] ?? '';
+          row[k] = type === 's' ? shared[Number(v)] ?? '' : type === 'inlineStr' ? textIn(value) : unescapeXml(v);
+        }
+      }
+      const to = relations(files[path.replace('worksheets/', 'worksheets/_rels/') + '.rels']);
+      for (const [, h] of xml.matchAll(/<hyperlink\s([^>]*)>/g)) {
+        const i = Number(/\d+/.exec(attr(h, 'ref'))?.[0]) - 1;
+        const url = to[attr(h, 'r:id')];
+        if (url && i >= 0) (links[i] ||= []).push(url);
+      }
+      items.push(...itemsFromRows(Array.from(rows, (r) => Array.from(r || [], (x) => x ?? '')), attr(tag, 'name').slice(0, 60), links));
+      if (items.length >= MAX_ITEMS) break;
+    }
+    return items.slice(0, MAX_ITEMS);
+  }
+
+  /** What is stored, read back carefully. */
+  function listFrom(x) {
+    if (!x || typeof x !== 'object' || !Array.isArray(x.items)) return null;
+    const s = (v, max = 400) => (typeof v === 'string' ? v.slice(0, max) : '');
+    const items = x.items.filter((i) => i && typeof i === 'object' && typeof i.id === 'string' && goodPoint(i.lat, i.lon)).slice(0, MAX_ITEMS).map((i) => ({
+      id: i.id, row: Number.isInteger(i.row) ? i.row : 0, group: s(i.group, 60), road: s(i.road, 40), title: s(i.title), sub: s(i.sub, 900), lat: i.lat, lon: i.lon,
+      facts: (Array.isArray(i.facts) ? i.facts : []).filter((f) => Array.isArray(f)).map(([a, b]) => [s(a, 80), s(b)]), ids: (Array.isArray(i.ids) ? i.ids : []).filter(Number.isSafeInteger),
+    }));
+    const marks = Object.fromEntries(items.map(({ id }) => [id, x.marks?.[id]]).filter(([, m]) => m && typeof m === 'object').map(([id, m]) => [id, { seen: m.seen === true, done: m.done === true, ask: m.ask === true, note: s(m.note, 200) }]));
+    return items.length ? { name: s(x.name, 120), items, marks } : null;
+  }
+
+  /** The items to show, in the order of the list or nearest first. */
+  function pickItems({ items, marks }, { group = '', road = '', todo = false, query = '', from = null } = {}) {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const list = items.filter((i) => (!group || i.group === group) && (!road || i.road === road) && !(todo && (marks[i.id]?.done || marks[i.id]?.ask))
+      && words.every((w) => `${i.title} ${i.sub} ${i.road} ${i.facts.map((f) => f[1]).join(' ')}`.toLowerCase().includes(w)));
+    return from ? list.map((i) => [metresApart(from, i), i]).sort((a, b) => a[0] - b[0]).map((x) => x[1]) : list;
+  }
+
+  /** Three columns to paste back beside one sheet: seen on site, done in Waze, my notes. A row without a place stays empty. */
+  function listSheet({ items, marks }, group) {
+    const of = new Map(items.filter((i) => i.group === group).map((i) => [i.row, marks[i.id]]));
+    const rows = [...of.keys()];
+    if (!rows.length) return '';
+    const from = Math.min(...rows);
+    return Array.from({ length: Math.max(...rows) - from + 1 }, (_, k) => {
+      const m = of.get(from + k);
+      return m ? [m.seen ? 'Yes' : '', m.done ? 'Yes' : m.ask ? 'Asked' : '', oneLine(m.note).replace(/^[=+@-]/, "'$&")].join('\t') : '\t\t';
+    }).join('\n');
+  }
+
+  /** The road nearest to a point, among those the editor has loaded. */
+  function roadNear(point, segments, reach = 60) {
+    const { to } = projector(point.lon, point.lat);
+    let best = null;
+    for (const s of segments) {
+      const line = s?.geometry?.coordinates;
+      if (!(line?.length > 1)) continue;
+      const flat = line.map(to);
+      for (let i = 1; i < flat.length; i++) {
+        const [a, b] = [flat[i - 1], flat[i]];
+        const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+        const k = Math.max(0, Math.min(1, -(a[0] * dx + a[1] * dy) / (dx * dx + dy * dy || 1)));
+        const metres = Math.hypot(a[0] + k * dx, a[1] + k * dy);
+        if (metres <= reach && (!best || metres < best.metres)) best = { road: s, metres };
+      }
+    }
+    return best;
+  }
+
   /* ---- a school checked one direction at a time ---- */
   /** A real day, not after today. */
   const validDay = (day, now = new Date()) => /^\d{4}-\d\d-\d\d$/.test(day || '') && !Number.isNaN(Date.parse(day)) && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day && day <= dayKey(now);
@@ -726,7 +950,7 @@ const RoadCheckCore = (() => {
       }))].map((row) => row.map(cell).join('\t')).join('\n');
   }
 
-  return { validDay, nextStep, legState, guideStatus, guideRequest, guideSheet, schoolsOf, metresApart, schoolStatus, pickSchools, aroundSchool, schoolSheet, tidyName, scriptOf, writeInFull, khmerFor, englishFor, splitName, toKhmerDigits, lockOf, workOf, dayKey, check, pick, sentToday, carriageways, pointAlong, metresOf, cutAt, projector, nearestOnLine, segmentIntersection, DEFAULTS, ORDER };
+  return { placeInLink, itemsFromRows, itemsFromText, itemsFromXlsx, listFrom, pickItems, listSheet, roadNear, validDay, nextStep, legState, guideStatus, guideRequest, guideSheet, schoolsOf, metresApart, schoolStatus, pickSchools, aroundSchool, schoolSheet, tidyName, scriptOf, writeInFull, khmerFor, englishFor, splitName, toKhmerDigits, lockOf, workOf, dayKey, check, pick, sentToday, carriageways, pointAlong, metresOf, cutAt, projector, nearestOnLine, segmentIntersection, DEFAULTS, ORDER };
 })();
 
 /* SCHOOLS START */
@@ -1088,6 +1312,17 @@ const ROAD_CHECK_TEXT = {
     tabColors: 'ពណ៌',
     tabReview: 'សំណើ',
     tabSchools: 'សាលា',
+    tabList: 'បញ្ជី',
+    liIntro: 'នាំចូលបញ្ជីកន្លែង ហើយពិនិត្យម្ដងមួយ៖ ឯកសារពី Telegram bot (.geojson), Excel (.xlsx) ដែលមាន Latitude និង Longitude, CSV ឬតំណ Waze។',
+    liFile: 'នាំចូលឯកសារ', liPasteOpen: 'បិទភ្ជាប់អត្ថបទ ឬតំណ', liPasteHint: 'មួយបន្ទាត់ មួយកន្លែង៖ តំណ Waze ឬ 11.55000, 104.92000 កំណត់ចំណាំ', liPasteGo: 'បន្ថែម', liPasted: 'អត្ថបទដែលបានបិទភ្ជាប់',
+    liBotName: 'កំណត់ត្រាទីវាល (Telegram bot)', liAdded: 'បាននាំចូល {n} កន្លែង។', liNothing: 'រកមិនឃើញកន្លែងក្នុងនោះទេ។ ត្រូវមាន Latitude និង Longitude ឬតំណ Waze។', liBad: 'អានឯកសារនេះមិនបានទេ។', liTooBig: 'ឯកសារធំពេក (លើសពី 15 MB)។', liNoRoom: 'បាននាំចូល {n} កន្លែង ប៉ុន្តែ browser គ្មានកន្លែងរក្សាទុកទេ។ វានឹងបាត់ពេលបិទទំព័រ។',
+    liCare: 'បញ្ជីប្រាប់ថាគួរមើលនៅទីណា មិនមែនជាភស្តុតាងទេ។ សូមពិនិត្យនៅកន្លែងផ្ទាល់មុនកែ ហើយកុំចម្លងទិន្នន័យពីប្រភពដែល Waze មិនអនុញ្ញាត។',
+    liAllGroups: 'គ្រប់សន្លឹក', liAllRoads: 'គ្រប់ផ្លូវ', liSearch: 'ស្វែងរកក្នុងបញ្ជី', liTodo: 'តែកន្លែងដែលមិនទាន់រួច', liNearest: 'ជិតផែនទីនេះមុន', liCount: 'កន្លែង៖ {n} · រួច៖ {d}', liNone: 'រកមិនឃើញ។ សូមប្ដូរសន្លឹក ផ្លូវ ឬពាក្យស្វែងរក។', liMore: 'កំពុងបង្ហាញ {a} ដល់ {b}។',
+    liRoadHere: 'ផ្លូវក្នុង Waze នៅទីនេះ', liNoRoad: 'មិនឃើញផ្លូវក្នុងចម្ងាយ 60 ម៉ែត្រទេ។ ចុច “បង្ហាញលើផែនទី” ឬផ្លូវនេះអាចនៅខ្វះ។', liLocked: 'ផ្លូវចាក់សោកម្រិត {a} ខ្ពស់ជាងកម្រិតអ្នក ({b})។ សូមចម្លងសំណើទៅវេទិកា។', liCanEdit: 'សោកម្រិត {a} · កម្រិតអ្នក {b}', liEdit: 'កែផ្លូវនេះ',
+    liMark: 'លទ្ធផល', liMark_seen: 'បានឃើញផ្ទាល់', liMark_done: 'រួចក្នុង Waze', liMark_ask: 'បានសុំជំនួយ',
+    liAsk: 'ចម្លងសំណើសុំជំនួយ', liAskTitle: 'សំណើកែផែនទី', liAskSeen: 'បានឃើញនៅកន្លែងផ្ទាល់។', liAskNot: 'មិនទាន់ពិនិត្យនៅកន្លែងផ្ទាល់ទេ។',
+    liSheet: 'ចម្លងលទ្ធផលសម្រាប់ Excel', liSheetHint: 'បិទភ្ជាប់ក្នុងជួរ Seen on site, Done in Waze និង My notes ចាប់ពីជួរដេកទិន្នន័យទីមួយ។ វាជំនួសអ្វីដែលមានក្នុងជួរទាំងនោះ។',
+    liDrop: 'ដកបញ្ជីនេះចេញ', liDropSure: 'ចុចម្ដងទៀត ដើម្បីលុបបញ្ជី និងលទ្ធផល', liStay: 'បញ្ជីនៅតែក្នុង browser នេះ។ វាមិនត្រូវបានផ្ញើទៅណាទេ។',
     scIntro: 'សាលារដ្ឋជាប់ផ្លូវជាតិ ដែលគួរពិនិត្យ។ បញ្ជីនេះមិនបញ្ជាក់ថាមានតំបន់សាលា ឬល្បឿន 30 ទេ។ សូមរកមើលស្លាក។',
     scRoad: 'ផ្លូវជាតិ', scAllRoads: 'គ្រប់ផ្លូវជាតិ', scRoadN: 'ផ្លូវជាតិលេខ {r} ({n})',
     scProvince: 'ខេត្ត', scAllProvinces: 'គ្រប់ខេត្ត',
@@ -1255,7 +1490,7 @@ const ROAD_CHECK_TEXT = {
     startGo: 'បើកជំហានដំបូង',
     startHide: 'មិនបាច់ទេ',
     newsTitle: 'មានអ្វីថ្មីក្នុងកំណែ 4.2',
-    news: 'សាលា 5 នៅភ្នំពេញ អាចពិនិត្យម្ដងមួយទិស៖ ភស្តុតាង ស្លាក ល្បឿន ម៉ោង កន្លែងចាប់ផ្ដើម និងបញ្ចប់។ ផ្ទាំង «សាលា» មានសាលា 242 កន្លែងជាប់ផ្លូវជាតិ។ មើលម្ដងមួយ កត់ត្រាស្លាក និងល្បឿន រួចចម្លងសារសុំ School Zone។ ពីកំណែ 4៖ ដាក់ឈ្មោះជាអង់គ្លេស និងខ្មែរ មើលបញ្ហាម្ដងមួយដោយ Alt + J ពិនិត្យមុនផ្ញើ រៀនម្ដងមួយជំហាន និងស្វែងរកន័យពាក្យក្នុងកម្មវិធី។ ការកំណត់ចាស់របស់អ្នកនៅដដែល។',
+    news: 'ផ្ទាំងថ្មី “បញ្ជី”៖ នាំចូលកំណត់ត្រាពី Telegram bot, Excel ឬតំណ Waze ហើយពិនិត្យម្ដងមួយកន្លែង។ សាលា 5 នៅភ្នំពេញ អាចពិនិត្យម្ដងមួយទិស៖ ភស្តុតាង ស្លាក ល្បឿន ម៉ោង កន្លែងចាប់ផ្ដើម និងបញ្ចប់។ ផ្ទាំង «សាលា» មានសាលា 242 កន្លែងជាប់ផ្លូវជាតិ។ មើលម្ដងមួយ កត់ត្រាស្លាក និងល្បឿន រួចចម្លងសារសុំ School Zone។ ពីកំណែ 4៖ ដាក់ឈ្មោះជាអង់គ្លេស និងខ្មែរ មើលបញ្ហាម្ដងមួយដោយ Alt + J ពិនិត្យមុនផ្ញើ រៀនម្ដងមួយជំហាន និងស្វែងរកន័យពាក្យក្នុងកម្មវិធី។ ការកំណត់ចាស់របស់អ្នកនៅដដែល។',
     newsOk: 'យល់ហើយ',
     practiceOn: 'Practice mode៖ អ្វីៗនៅទីនេះមិនត្រូវបានរក្សាទុកទេ។ សាកល្បងដោយសេរី។',
     // Edit
@@ -1543,6 +1778,17 @@ const ROAD_CHECK_TEXT = {
     tabColors: 'Colors',
     tabReview: 'Review',
     tabSchools: 'Schools',
+    tabList: 'List',
+    liIntro: 'Bring a list of places and check them one by one: the file from the Telegram bot (.geojson), Excel (.xlsx) with Latitude and Longitude, CSV, or Waze links.',
+    liFile: 'Import a file', liPasteOpen: 'Paste text or links', liPasteHint: 'One place a line: a Waze link, or 11.55000, 104.92000 and a note', liPasteGo: 'Add', liPasted: 'Pasted text',
+    liBotName: 'Field notes (Telegram bot)', liAdded: '{n} places imported.', liNothing: 'No places found in it. It needs Latitude and Longitude, or Waze links.', liBad: 'This file can’t be read.', liTooBig: 'The file is too big (over 15 MB).', liNoRoom: '{n} places imported, but this browser has no room to keep them. They go when you close the page.',
+    liCare: 'A list says where to look. It isn’t proof. Check on site before you edit, and don’t copy data from sources Waze doesn’t allow.',
+    liAllGroups: 'All sheets', liAllRoads: 'All roads', liSearch: 'Search in the list', liTodo: 'Only places that aren’t finished', liNearest: 'Nearest to this map first', liCount: 'Places: {n} · done: {d}', liNone: 'Nothing found. Change the sheet, road or search.', liMore: 'Showing {a} to {b}.',
+    liRoadHere: 'The road in Waze here', liNoRoad: 'No road seen within 60 m. Press “Show on map”, or the road may be missing.', liLocked: 'This road is locked at level {a}, above yours ({b}). Copy a request for the forum.', liCanEdit: 'Lock level {a} · your level {b}', liEdit: 'Edit this road',
+    liMark: 'Result', liMark_seen: 'Seen on site', liMark_done: 'Done in Waze', liMark_ask: 'Asked for help',
+    liAsk: 'Copy a request for help', liAskTitle: 'Map edit request', liAskSeen: 'Seen on site.', liAskNot: 'Not checked on site yet.',
+    liSheet: 'Copy my results for Excel', liSheetHint: 'Paste into the columns Seen on site, Done in Waze and My notes, starting at the first row of data. It replaces what is in those columns.',
+    liDrop: 'Remove this list', liDropSure: 'Press again to delete the list and its results', liStay: 'The list stays in this browser. It isn’t sent anywhere.',
     scIntro: 'Public schools beside national roads that are worth checking. This list doesn’t say there is a school zone or a 30 limit. Look for the sign.',
     scRoad: 'National road', scAllRoads: 'All national roads', scRoadN: 'National Road {r} ({n})',
     scProvince: 'Province', scAllProvinces: 'All provinces',
@@ -1710,7 +1956,7 @@ const ROAD_CHECK_TEXT = {
     startGo: 'Open the first steps',
     startHide: 'No thanks',
     newsTitle: 'New in version 4.2',
-    news: 'Five Phnom Penh schools can be checked one direction at a time: evidence, sign, speed, hours, start and end. The Schools tab lists 242 school grounds beside national roads. Go through them one by one, record the sign and speed, and copy a School Zone request. From version 4: name roads in English and Khmer, go through problems one by one with Alt + J, check before you send, learn step by step, and look up editor words. Your old settings are still here.',
+    news: 'New List tab: import field notes from the Telegram bot, an Excel file or Waze links, and check the places one by one. Five Phnom Penh schools can be checked one direction at a time: evidence, sign, speed, hours, start and end. The Schools tab lists 242 school grounds beside national roads. Go through them one by one, record the sign and speed, and copy a School Zone request. From version 4: name roads in English and Khmer, go through problems one by one with Alt + J, check before you send, learn step by step, and look up editor words. Your old settings are still here.',
     newsOk: 'Got it',
     practiceOn: 'Practice mode: nothing here is saved, so try anything.',
     // Edit
@@ -2006,7 +2252,7 @@ function startRoadCheck() {
   const SPEEDS = [20, 30, 40, 50, 60, 70, 80, 90, 100];
   const ALL_CHECKS = RoadCheckCore.ORDER;
   const COLOR_MODES = ['off', 'problems', 'noName', 'noKhmer', 'noSpeed', 'deadEnd', 'unpaved', 'locked'];
-  const NEWS = 4.2; // raise this when a version has news to show
+  const NEWS = 4.3; // raise this when a version has news to show
   const SIZES = [1, 1.15, 1.3];
   const STEPS = Object.keys(ROAD_CHECK_TEXT.en.path);
   const GOALS = [1, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000];
@@ -2024,6 +2270,9 @@ function startRoadCheck() {
   const FIVE = ROAD_CHECK_PHNOM_PENH.map((g) => ({ ...g, five: true, lat: g.near.lat, lon: g.near.lon, where: { km: g.where[0], en: g.where[1] } }));
   const PLACES = [...SCHOOLS, ...FIVE];
   const SCHOOL_LAYER = 'Road Check schools';
+  const LIST_LAYER = 'Road Check list';
+  const LIST_STORE = `${STORE}:lists`;
+  const MARK_STORE = `${STORE}:marks`;
   const SIGN_SPEEDS = [20, 30, 40, 0]; // 0: the sign shows no speed
   const log = (...args) => console.info('[Road Check]', ...args);
 
@@ -2035,6 +2284,15 @@ function startRoadCheck() {
     }
   })();
   const plain = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {});
+  const savedLists = () => {
+    try {
+      const marks = plain(JSON.parse(localStorage.getItem(MARK_STORE)));
+      const lists = JSON.parse(localStorage.getItem(LIST_STORE));
+      return (Array.isArray(lists) ? lists : []).slice(0, 6).map((x) => RoadCheckCore.listFrom({ ...plain(x), marks: plain(marks[x?.name]) })).filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
   /** Answers about schools, read back carefully: only known schools, only known values. */
   const answersFrom = (list) => Object.fromEntries(SCHOOLS.filter(({ key }) => plain(plain(list)[key]) === plain(list)[key]).map(({ key }) => {
     const a = list[key];
@@ -2056,6 +2314,8 @@ function startRoadCheck() {
     scProvince: SCHOOLS.some((x) => x.province === saved.scProvince) ? saved.scProvince : '',
     scTodo: saved.scTodo === true,
     scMap: saved.scMap === true,
+    ...Object.fromEntries(['liName', 'liGroup', 'liRoad'].map((k) => [k, typeof saved[k] === 'string' ? saved[k] : ''])),
+    liTodo: saved.liTodo === true,
     lang: saved.lang === 'en' ? 'en' : 'km',
     scope: saved.scope === 'all' ? 'all' : 'mine',
     gap: [5, 10, 15, 20, 30].includes(saved.gap) ? saved.gap : 15,
@@ -2086,7 +2346,8 @@ function startRoadCheck() {
 
   const state = { sdk: null, findings: [], open: false, tab: 'check', why: null, active: null, imperial: false, status: 'wait', layer: false, cutLayer: false, cutting: false, segments: [], colorLayer: false, colorCount: 0, selected: [], road: null, draft: {}, types: [], reviews: [], user: null, toast: null,
     all: [], own: [], kind: '', at: 0, practice: false, unsaved: null, pending: 0, address: null, form: null, near: [], sources: new Set(), part: 'path', query: '', lesson: null, step: null, profile: null,
-    school: null, scAt: 0, scFrom: null, scQuery: '', scWaze: null, scFive: false, scDir: 'a', scLayer: false, scDrawn: '', scBox: null };
+    school: null, scAt: 0, scFrom: null, scQuery: '', scWaze: null, scFive: false, scDir: 'a', scLayer: false, scDrawn: '', scBox: null,
+    lists: savedLists(), liAt: null, liPlace: 0, liFrom: null, liQuery: '', liNear: null, liPaste: false, liText: '', liDrop: false, liLayer: false, liDrawn: '' };
   const edited = new Set(); // roads this person edited, and the roads joined to a junction they edited
   const touched = new Set(); // only the roads this person edited
 
@@ -2207,6 +2468,11 @@ function startRoadCheck() {
     .flow { position: sticky; top: -12px; z-index: 1; display: flex; align-items: center; gap: 6px; margin: 0 -14px 8px; padding: 8px 14px; background: #fff; border-bottom: 1px solid #e3e8ec; }
     .flow span { flex: 1; font-size: 13px; }
     .pickone { width: 100%; margin-bottom: 8px; }
+    input[type=file] { display: block; width: 100%; height: auto; margin: 0; }
+    textarea { box-sizing: border-box; margin-bottom: 6px; padding: 8px; border: 1px solid #c5ced6; border-radius: 8px; font: inherit; }
+    .about { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 3px 10px; margin: 8px 0; font-size: 13px; overflow-wrap: anywhere; }
+    .about dt { color: #52606d; }
+    .about dd { margin: 0; }
     .now b { display: block; font-size: 14.5px; }
     .fieldtext { display: block; padding: 0; margin: 0 0 10px; }
     .fieldtext > span { display: block; margin-bottom: 4px; font-weight: 600; font-size: 13.5px; }
@@ -2319,7 +2585,7 @@ function startRoadCheck() {
   function guardKeys(event) {
     const [at] = event.composedPath();
     if (!at || !root.contains(at)) return;
-    const typing = at.tagName === 'SELECT' || (at.tagName === 'INPUT' && /text|search/.test(at.type));
+    const typing = at.tagName === 'SELECT' || at.tagName === 'TEXTAREA' || (at.tagName === 'INPUT' && /text|search/.test(at.type));
     const own = (at.matches?.('button, a, input') && /^(Enter| |Tab)$/.test(event.key)) || (at.getAttribute?.('role') === 'tab' && /^(Arrow(Left|Right)|Home|End)$/.test(event.key));
     if (typing && event.altKey && !event.ctrlKey && /^Key[KJ]$/.test(event.code || '')) return; // open, next problem
     if (typing || own) event.stopImmediatePropagation();
@@ -2347,11 +2613,13 @@ function startRoadCheck() {
     if (id === 'review' && state.pending) tick('before');
     render();
     if (id === 'schools') lookAround();
+    if (id === 'list') lookNear();
   }
 
   let shownTab = null;
   function render() {
     drawSchools();
+    drawList();
     if (composing) return void setTimeout(render, 400); // someone is in the middle of a letter
     const main = root.querySelector('main');
     const where = `${state.tab}${state.part}`;
@@ -2377,14 +2645,14 @@ function startRoadCheck() {
     const tab = (id, label) =>
       el('button', { type: 'button', role: 'tab', 'data-k': `tab-${id}`, tabindex: state.tab === id || (state.tab === 'settings' && id === 'check') ? 0 : -1, 'aria-selected': String(state.tab === id), onclick: () => openTab(id) }, label);
     const body = el('main', { role: 'tabpanel', tabindex: -1 });
-    const pages = { guide: renderGuide, road: renderRoad, colors: renderColors, review: renderReview, schools: renderSchools, settings: renderSettings, check: renderCheck };
+    const pages = { guide: renderGuide, road: renderRoad, colors: renderColors, review: renderReview, schools: renderSchools, list: renderList, settings: renderSettings, check: renderCheck };
     pages[state.tab](body);
     root.append(
       el(
         'section',
         { class: 'panel', role: 'dialog', 'aria-label': t('name') },
         el('header', { onpointerdown: startDrag }, el('h1', {}, t('name')), langSwitch(), el('button', { class: 'x', type: 'button', title: t('tabSettings'), 'aria-label': t('tabSettings'), 'aria-pressed': String(state.tab === 'settings'), onclick: () => openTab(state.tab === 'settings' ? 'check' : 'settings') }, '⚙'), el('button', { class: 'x', type: 'button', title: t('close'), 'aria-label': t('close'), onclick: () => { state.open = false; render(); } }, '×')),
-        el('nav', { role: 'tablist' }, tab('check', t('tabCheck')), tab('road', t('tabRoad')), tab('schools', t('tabSchools')), tab('colors', t('tabColors')), tab('review', t('tabReview')), tab('guide', t('tabGuide'))),
+        el('nav', { role: 'tablist' }, tab('check', t('tabCheck')), tab('road', t('tabRoad')), tab('list', t('tabList')), tab('schools', t('tabSchools')), tab('colors', t('tabColors')), tab('review', t('tabReview')), tab('guide', t('tabGuide'))),
         body,
         state.toast && el('div', { class: 'toast', role: 'status' }, el('span', {}, state.toast.message), state.toast.canUndo && el('button', { type: 'button', onclick: undoLast }, t('undo'))),
         el('footer', {}, t('footer')),
@@ -2840,6 +3108,266 @@ function startRoadCheck() {
   async function addSchoolBox() {
     const name = t('scLayer');
     if (await quietly(async () => { await state.sdk.LayerSwitcher.addLayerCheckbox({ name, isChecked: settings.scMap }); return true; }, false)) state.scBox = name;
+  }
+
+  /* ---- List tab: places from a file or pasted text, one at a time. Nothing in it changes the map ---- */
+  const nowList = () => state.lists.find((x) => x.name === settings.liName) || state.lists[0] || null;
+  const nowItem = () => nowList()?.items.find((x) => x.id === state.liAt) || null;
+  const itemsShown = () => { const l = nowList(); return l ? RoadCheckCore.pickItems(l, { group: settings.liGroup, road: settings.liRoad, todo: settings.liTodo, query: state.liQuery, from: state.liFrom }) : []; };
+
+  function keepLists() {
+    try {
+      localStorage.setItem(LIST_STORE, JSON.stringify(state.lists.map(({ name, items }) => ({ name, items }))));
+      keepMarks();
+      return true;
+    } catch (error) {
+      log('no room for the list', error);
+      return false;
+    }
+  }
+  function keepMarks() {
+    try {
+      localStorage.setItem(MARK_STORE, JSON.stringify(Object.fromEntries(state.lists.map(({ name, marks }) => [name, marks]))));
+    } catch (error) {
+      log('could not keep the marks', error);
+    }
+  }
+
+  /** Unpacks one part of an Excel file, and stops when it grows too big. */
+  async function inflate(part, most) {
+    const reader = new Blob([part]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+    const parts = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > most) { reader.cancel(); throw new Error('the file is too big'); }
+      parts.push(value);
+    }
+    const all = new Uint8Array(size);
+    let at = 0;
+    for (const x of parts) { all.set(x, at); at += x.length; }
+    return all;
+  }
+
+  /** The same list again keeps what was marked on it. */
+  function addList(name, items) {
+    if (!items.length) return void toast(t('liNothing'));
+    const old = state.lists.find((x) => x.name === name);
+    const marks = {};
+    for (const i of items) {
+      const mark = old?.marks[i.id] || (i.done ? { seen: false, done: true, ask: false, note: '' } : null);
+      if (mark) marks[i.id] = mark;
+      delete i.done;
+    }
+    state.lists = [{ name, items, marks }, ...state.lists.filter((x) => x !== old)].slice(0, 6);
+    Object.assign(settings, { liName: name, liGroup: '', liRoad: '', liTodo: false });
+    Object.assign(state, { liAt: null, liQuery: '', liFrom: null, liPaste: false });
+    persist();
+    toast(t(keepLists() ? 'liAdded' : 'liNoRoom', { n: items.length }));
+  }
+
+  async function importFile(file) {
+    if (!file) return;
+    if (file.size > 15000000) return void toast(t('liTooBig'));
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const zip = bytes[0] === 0x50 && bytes[1] === 0x4b;
+      const text = zip ? '' : new TextDecoder().decode(bytes);
+      const items = zip ? await RoadCheckCore.itemsFromXlsx(bytes, inflate) : RoadCheckCore.itemsFromText(text);
+      // The bot puts the day in the name of its file, but it is the same list each time
+      addList(/"source":\s*"waze-kh-help"/.test(text.slice(0, 500)) ? t('liBotName') : file.name.slice(0, 120), items);
+    } catch (error) {
+      log('could not read the file', error);
+      toast(t('liBad'));
+    }
+  }
+
+  async function showItem(x) {
+    state.liAt = x.id;
+    state.liPlace = Math.max(0, itemsShown().indexOf(x));
+    state.liNear = null;
+    state.open = true;
+    state.tab = 'list';
+    render();
+    const main = root.querySelector('main');
+    const box = main?.querySelector('.flow');
+    if (box) main.scrollTop = Math.max(0, box.offsetTop - main.offsetTop - 12);
+    try {
+      await state.sdk.Map.setMapCenter({ lonLat: { lon: x.lon, lat: x.lat }, zoomLevel: 18 });
+    } catch (error) {
+      log('could not move the map', error);
+    }
+    lookNear();
+  }
+
+  function stepItem(by) {
+    const list = itemsShown();
+    if (!list.length) return;
+    let i = list.findIndex((x) => x.id === state.liAt);
+    if (i < 0) i = state.liAt == null ? (by > 0 ? 0 : list.length - 1) : by > 0 ? state.liPlace : state.liPlace - 1;
+    else i += by;
+    showItem(list[(i + list.length) % list.length]);
+  }
+
+  /** Reads what the editor has loaded for the road at the open place. */
+  async function lookNear() {
+    const x = nowItem();
+    if (!x || !state.sdk || !state.open || state.tab !== 'list') return;
+    const { Segments } = state.sdk.DataModel;
+    const all = await quietly(() => Segments.getAll(), []);
+    const known = x.ids.length ? all.find((s) => x.ids.includes(s.id)) : null;
+    const near = known ? { road: known, metres: 0 } : RoadCheckCore.roadNear(x, all);
+    let found = null;
+    if (near) {
+      const address = await quietly(() => Segments.getAddress({ segmentId: near.road.id }), null);
+      found = { id: near.road.id, metres: Math.round(near.metres), name: address?.street?.name || '', fwd: near.road.fwdSpeedLimit ?? null, rev: near.road.revSpeedLimit ?? null, unpaved: near.road.flagAttributes?.unpaved === true, lock: RoadCheckCore.lockOf(near.road) };
+    }
+    if (state.liAt !== x.id || JSON.stringify(found) === JSON.stringify(state.liNear)) return;
+    state.liNear = found;
+    render();
+  }
+
+  function mark(x, change) {
+    const { marks } = nowList();
+    marks[x.id] = { seen: false, done: false, ask: false, note: '', ...marks[x.id], ...change };
+    keepMarks();
+  }
+
+  /** For the forum. Only the title, the person's own note and the place: other columns can come from papers that aren't public. */
+  function itemRequest(x) {
+    const m = nowList().marks[x.id] || {};
+    return ['km', 'en'].map((lang) => {
+      const w = ROAD_CHECK_TEXT[lang];
+      return [`${w.liAskTitle}: ${x.title}`, m.seen ? w.liAskSeen : w.liAskNot, m.note, `Permalink: ${linkFor({ ids: x.ids, lon: x.lon, lat: x.lat })}`].filter(Boolean).join('\n');
+    }).join('\n\n');
+  }
+
+  function itemCard(x) {
+    const m = nowList().marks[x.id] || {};
+    const near = state.liNear;
+    const mine = state.user?.rank ?? 0;
+    const askButton = button(t('liAsk'), () => copyText(itemRequest(x), askButton, 'liAsk'), { 'data-k': 'li-ask' });
+    const chip = (key) => el('button', { type: 'button', 'data-k': `li-${key}`, 'aria-pressed': String(m[key] === true), onclick: () => { mark(x, { [key]: !m[key] }); render(); } }, t(`liMark_${key}`));
+    return el('article', { class: 'card active' },
+      el('h2', {}, x.title),
+      x.sub && el('p', { class: 'sub' }, x.sub),
+      x.facts.length > 0 && el('dl', { class: 'about' }, x.facts.flatMap(([a, b]) => [el('dt', {}, a), el('dd', {}, b)])),
+      el('div', { class: 'btns' }, button(t('show'), () => showItem(x), { class: 'main', 'data-k': 'li-show' }), button(t('street3d'), () => streetView(x), { 'data-k': 'li-street' })),
+      el('h3', {}, t('liRoadHere')),
+      near ? [
+        el('p', { style: 'margin:0' }, `${near.name || t('scNoName')}${near.metres ? ` (${near.metres} m)` : ''} · ${near.fwd === near.rev ? speedText(near.fwd) : `${speedText(near.fwd)} / ${speedText(near.rev)}`}${near.unpaved ? ` · ${t('unpaved')}` : ''}`),
+        state.user && el('p', { class: near.lock > mine ? 'warnline' : 'small' }, t(near.lock > mine ? 'liLocked' : 'liCanEdit', { a: near.lock + 1, b: mine + 1 })),
+        el('div', { class: 'btns' }, button(t('liEdit'), () => editRoad({ key: null, type: '', ids: [near.id], lon: x.lon, lat: x.lat, name: near.name }), { 'data-k': 'li-edit' })),
+      ] : el('p', { class: 'small' }, t('liNoRoad')),
+      el('div', { class: 'field' }, el('span', {}, t('liMark')), el('div', { class: 'chips' }, chip('seen'), chip('done'), chip('ask'))),
+      el('label', { class: 'fieldtext', style: 'margin:10px 0' }, el('span', {}, t('scNote')),
+        el('input', { type: 'text', 'data-k': 'li-note', maxlength: 200, value: m.note || '', oninput: (e) => mark(x, { note: e.target.value }) })),
+      el('div', { class: 'btns' }, askButton),
+      el('p', { class: 'small', style: 'margin:8px 0 0' }, link(LINKS.forum, t('openForum'))),
+    );
+  }
+
+  function fillList(box) {
+    const l = nowList();
+    const list = itemsShown();
+    const x = nowItem();
+    const i = list.indexOf(x);
+    const status = (y) => { const m = l.marks[y.id]; return m?.done ? 'done' : m?.ask ? 'ask' : m?.seen ? 'seen' : ''; };
+    box.replaceChildren(el('div', { class: 'bar' }, el('strong', { role: 'status' }, t('liCount', { n: list.length, d: list.filter((y) => status(y) === 'done').length }))));
+    if (!list.length) box.append(el('div', { class: 'note' }, t('liNone')));
+    else {
+      box.append(el('div', { class: 'flow' }, el('span', { role: 'status' }, i < 0 ? t('pressNext') : t('position', { i: i + 1, n: list.length })),
+        button(t('goBack'), () => stepItem(-1), { 'data-k': 'li-back' }), button(t('goNext'), () => stepItem(1), { class: 'main', 'data-k': 'li-next' })));
+    }
+    if (x) box.append(itemCard(x));
+    const from = Math.floor(Math.max(0, i) / 20) * 20;
+    box.append(el('div', { class: 'list' }, list.slice(from, from + 20).filter((y) => y !== x).map((y) =>
+      el('button', { type: 'button', class: 'one', onclick: () => showItem(y) },
+        el('span', {}, y.title, y.sub && el('span', { class: 'small', style: 'display:block' }, y.sub)),
+        status(y) && el('span', { class: `tag ${status(y) === 'done' ? 'done' : 'part'}` }, t(`liMark_${status(y)}`))))));
+    if (list.length > 20) box.append(el('p', { class: 'small' }, t('liMore', { a: from + 1, b: Math.min(from + 20, list.length) })));
+  }
+
+  function renderList(body) {
+    const l = nowList();
+    const picker = el('input', { type: 'file', 'data-k': 'li-file', accept: '.xlsx,.geojson,.json,.csv,.tsv,.txt', 'aria-label': t('liFile'), onchange: (e) => importFile(e.target.files[0]) });
+    const box = el('div', {});
+    const change = (what) => (e) => { settings[what] = e.target.value; if (what === 'liName') Object.assign(settings, { liGroup: '', liRoad: '' }); if (what === 'liGroup') settings.liRoad = ''; state.liAt = null; persist(); render(); };
+    const values = (key, items) => [...new Set(items.map((x) => x[key]).filter(Boolean))];
+    const groups = l ? values('group', l.items) : [];
+    const roads = l ? values('road', l.items.filter((x) => !settings.liGroup || x.group === settings.liGroup)) : [];
+    const count = (key, value) => l.items.filter((x) => x[key] === value && (key === 'group' || !settings.liGroup || x.group === settings.liGroup)).length;
+    const select = (what, k, first, list, key) => list.length > 1 && el('select', { class: 'pickone', 'data-k': k, 'aria-label': first, value: settings[what], onchange: change(what) }, el('option', { value: '' }, first), list.map((v) => el('option', { value: v }, `${v} (${count(key, v)})`)));
+    const sheet = settings.liGroup || (groups.length < 2 ? groups[0] || '' : null);
+    const sheetButton = button(t('liSheet'), () => copyText(RoadCheckCore.listSheet(l, sheet), sheetButton, 'liSheet'), { class: 'wide', 'data-k': 'li-sheet' });
+    body.append(...[
+      el('p', { class: 'small', style: 'margin:0 0 8px' }, t('liIntro')),
+      el('label', { class: 'fieldtext' }, el('span', {}, t('liFile')), picker),
+      button(t('liPasteOpen'), () => { state.liPaste = !state.liPaste; render(); }, { 'data-k': 'li-paste', 'aria-expanded': String(state.liPaste) }),
+      state.liPaste && el('div', { style: 'margin-top:8px' },
+        el('textarea', { 'data-k': 'li-text', rows: 4, style: 'width:100%', 'aria-label': t('liPasteOpen'), placeholder: t('liPasteHint'), value: state.liText, oninput: (e) => { state.liText = e.target.value; } }),
+        button(t('liPasteGo'), () => { const { liText } = state; state.liText = ''; addList(t('liPasted'), RoadCheckCore.itemsFromText(liText)); }, { class: 'main', 'data-k': 'li-go' })),
+      l && [
+        el('div', { class: 'note warn', style: 'margin-top:10px' }, t('liCare')),
+        state.lists.length > 1 && el('select', { class: 'pickone', 'data-k': 'li-name', 'aria-label': t('tabList'), value: l.name, onchange: change('liName') }, state.lists.map((x) => el('option', { value: x.name }, `${x.name} (${x.items.length})`))),
+        state.lists.length === 1 && el('p', { style: 'margin:0 0 8px;font-weight:600' }, l.name),
+        select('liGroup', 'li-group', t('liAllGroups'), groups, 'group'),
+        select('liRoad', 'li-road', t('liAllRoads'), roads, 'road'),
+        el('input', { type: 'search', 'data-k': 'li-search', 'aria-label': t('liSearch'), placeholder: t('liSearch'), value: state.liQuery, oninput: (e) => { state.liQuery = e.target.value; state.liAt = null; fillList(box); drawList(); } }),
+        el('label', {}, el('input', { type: 'checkbox', 'data-k': 'li-todo', checked: settings.liTodo, onchange: (e) => { settings.liTodo = e.target.checked; persist(); render(); } }), el('span', {}, t('liTodo'))),
+        el('label', {}, el('input', { type: 'checkbox', 'data-k': 'li-near', checked: !!state.liFrom, onchange: async (e) => { state.liFrom = e.target.checked ? await quietly(mapMiddle, null) : null; state.liAt = null; render(); } }), el('span', {}, t('liNearest'))),
+        box,
+        el('div', { style: 'margin-top:12px' },
+          sheet !== null && [sheetButton, el('p', { class: 'small' }, t('liSheetHint'))],
+          button(t(state.liDrop ? 'liDropSure' : 'liDrop'), () => {
+            if (!state.liDrop) { state.liDrop = true; render(); return; }
+            state.lists = state.lists.filter((x) => x !== l);
+            Object.assign(state, { liDrop: false, liAt: null });
+            Object.assign(settings, { liName: '', liGroup: '', liRoad: '' });
+            persist(); keepLists(); render();
+          }, { class: 'wide', 'data-k': 'li-drop' }),
+          el('p', { class: 'small' }, t('liStay'))),
+      ],
+    ].flat().filter(Boolean));
+    if (l) fillList(box);
+  }
+
+  /** The places as dots, only while the tab is open. */
+  async function drawList() {
+    const { sdk } = state;
+    if (!sdk) return;
+    const on = state.open && state.tab === 'list' && nowList();
+    if (!on && !state.liDrawn) return;
+    const marks = on ? on.marks : {};
+    const list = on ? itemsShown() : [];
+    const active = nowItem();
+    const shown = list.slice(0, 500);
+    if (on && active && !shown.includes(active)) shown.push(active);
+    const features = shown.map((x) => ({ type: 'Feature', id: `item-${on.items.indexOf(x)}`, geometry: { type: 'Point', coordinates: [x.lon, x.lat] }, properties: { label: x.title.slice(0, 40), done: marks[x.id]?.done === true, active: x === active } }));
+    const key = features.length ? JSON.stringify([on.name, features.map((f) => [f.id, f.properties.done, f.properties.active])]) : '';
+    if (key === state.liDrawn) return;
+    state.liDrawn = key;
+    try {
+      if (!state.liLayer) {
+        state.liLayer = true;
+        await sdk.Map.addLayer({
+          layerName: LIST_LAYER,
+          styleContext: { getLabel: ({ feature, zoomLevel }) => (zoomLevel >= 17 || feature?.properties?.active ? feature?.properties?.label || '' : '') },
+          styleRules: [
+            { style: { pointRadius: 7, strokeColor: '#fff', strokeWidth: 2, strokeOpacity: 1, fillColor: '#8a3ffc', fillOpacity: 0.9, label: '${getLabel}', fontColor: '#1f2933', fontSize: '13px', fontWeight: 'bold', labelOutlineColor: '#fff', labelOutlineWidth: 4, labelYOffset: 20 } },
+            { predicate: (p) => p.done === true, style: { fillColor: '#1b6e35' } },
+            { predicate: (p) => p.active === true, style: { pointRadius: 13, strokeColor: '#e8710a', strokeWidth: 4 } },
+          ],
+        });
+        await quietly(() => sdk.Events.trackLayerEvents({ layerName: LIST_LAYER }), null);
+      }
+      await sdk.Map.removeAllFeaturesFromLayer({ layerName: LIST_LAYER });
+      if (key === state.liDrawn && features.length) await sdk.Map.addFeaturesToLayer({ layerName: LIST_LAYER, features });
+    } catch (error) {
+      log('could not draw the list', error);
+    }
   }
 
   /* ---- Learn tab ---- */
@@ -3863,9 +4391,11 @@ function startRoadCheck() {
     on('wme-map-data-loaded', () => schedule());
     on('wme-map-move-end', () => { if (settings.scope === 'all' || settings.color !== 'off') schedule(); });
     on('wme-selection-changed', () => readSelection());
-    for (const name of ['wme-map-move-end', 'wme-map-data-loaded']) on(name, () => lookAround());
+    for (const name of ['wme-map-move-end', 'wme-map-data-loaded']) on(name, () => { lookAround(); lookNear(); });
     on('wme-layer-checkbox-toggled', (x) => { if (x?.name && x.name === state.scBox) showAllSchools(x.checked === true, true); });
     on('wme-layer-feature-clicked', (x) => {
+      const item = x?.layerName === LIST_LAYER && nowList()?.items[Number(String(x.featureId).slice(5))];
+      if (item) return void showItem(item);
       const school = x?.layerName === SCHOOL_LAYER && PLACES.find((y) => `school-${y.key}` === x.featureId);
       if (!school) return;
       state.scQuery = '';

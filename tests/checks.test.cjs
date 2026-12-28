@@ -314,3 +314,72 @@ test('Phnom Penh: the request gives only what was seen on site, and the sheet sh
   assert.deepEqual(lines[1], ['Hun Sen Chak Angre School', 'Going north', 'Seen on site', 'On site', '2026-12-28', "'=1+1 x", 'Yes', '30', '6:00-8:00 school days', '11.511, 104.9365', 'No end sign seen', '', 'n']);
   assert.equal(lines[2][2], 'Not checked');
 });
+
+/* ---- lists that a person imports. Every place and text here is made up ---- */
+const zlib = require('node:zlib');
+/** A small zip, as Excel makes it. */
+function zip(files) {
+  const parts = [], list = [];
+  let at = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const n = Buffer.from(name), raw = Buffer.from(text), data = zlib.deflateRawSync(raw);
+    const h = Buffer.alloc(30); h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(8, 8); h.writeUInt32LE(data.length, 18); h.writeUInt32LE(raw.length, 22); h.writeUInt16LE(n.length, 26);
+    const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(8, 10); c.writeUInt32LE(data.length, 20); c.writeUInt32LE(raw.length, 24); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(at, 42);
+    parts.push(h, n, data); list.push(c, n); at += 30 + n.length + data.length;
+  }
+  const dir = Buffer.concat(list), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(list.length / 2, 10); end.writeUInt32LE(dir.length, 12); end.writeUInt32LE(at, 16);
+  return new Uint8Array(Buffer.concat([...parts, dir, end]));
+}
+const inflate = async (part, most) => new Uint8Array(zlib.inflateRawSync(part, { maxOutputLength: most }));
+const NS = 'xmlns:r="x"';
+const book = (sheet) => ({
+  'xl/workbook.xml': `<workbook><sheets><sheet ${NS} name="Notes" sheetId="1" r:id="rId1"/><sheet name="Signs &amp; more" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+  'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Target="/xl/worksheets/sheet2.xml" Id="rId2"/></Relationships>',
+  'xl/sharedStrings.xml': '<sst><si><t>Latitude</t></si><si><r><t>Long</t></r><r><t>itude</t></r></si></sst>',
+  'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Read me</t></is></c></row></sheetData></worksheet>',
+  'xl/worksheets/sheet2.xml': sheet,
+});
+
+test('an Excel file: sheets with places, links, both kinds of text, and results in the order of the rows', async () => {
+  const s = (ref, x) => `<c r="${ref}" t="inlineStr"><is><t>${x}</t></is></c>`;
+  const items = await C.itemsFromXlsx(zip(book(`<worksheet><sheetData><row r="1">${s('A1', 'A title')}</row>
+    <row r="3">${s('A3', 'Road')}${s('B3', 'Sign')}<c r="C3" t="s"><v>0</v></c><c r="D3" t="s"><v>1</v></c>${s('E3', 'Waze editor')}${s('F3', 'Paper')}${s('G3', 'My notes')}</row>
+    <row r="4">${s('A4', 'R1')}${s('B4', 'STOP &lt;b&gt;')}<c r="C4"><v>11.5</v></c><c r="D4"><v>104.5</v></c>${s('E4', 'Open')}${s('F4', 'Page 2')}${s('G4', 'old')}</row>
+    <row r="5"><c r="A5" s="1"/></row>
+    <row r="6">${s('A6', 'R2')}${s('B6', 'Speed limit 40')}${s('E6', 'Open')}</row></sheetData>
+    <hyperlinks><hyperlink ref="E6" ${NS} r:id="rId9"/></hyperlinks></worksheet>`)), inflate).catch((e) => e);
+  assert.ok(Array.isArray(items), String(items));
+  assert.equal(items.length, 1, 'a link without its address is no place');
+  assert.deepEqual([items[0].group, items[0].road, items[0].title, items[0].lat, items[0].lon, items[0].facts], ['Signs & more', 'R1', 'STOP <b>', 11.5, 104.5, [['Paper', 'Page 2']]]);
+  const linked = await C.itemsFromXlsx(zip({ ...book(`<worksheet><sheetData><row r="1">${s('A1', 'Issue')}${s('B1', 'Map')}</row><row r="2">${s('A2', 'No road')}${s('B2', 'Open')}</row></sheetData><hyperlinks><hyperlink ref="B2" r:id="rId9"/></hyperlinks></worksheet>`), 'xl/worksheets/_rels/sheet2.xml.rels': '<Relationships><Relationship Id="rId9" Target="https://www.waze.com/editor?env=row&amp;lat=11.6&amp;lon=104.6&amp;segments=5,6"/></Relationships>' }), inflate);
+  assert.deepEqual(linked.map((x) => [x.title, x.lat, x.lon, x.ids]), [['No road', 11.6, 104.6, [5, 6]]]);
+  await assert.rejects(C.itemsFromXlsx(new Uint8Array(40), inflate));
+  await assert.rejects(C.itemsFromXlsx(zip({ 'xl/workbook.xml': ' '.repeat(61000000) }), inflate), 'a small file that unpacks to a huge one');
+});
+
+test('text: the bot\'s file, CSV, links and plain positions', () => {
+  const bot = C.itemsFromText(JSON.stringify({ type: 'FeatureCollection', source: 'waze-kh-help', features: [
+    { id: 'n1', geometry: { type: 'Point', coordinates: [104.9, 11.5] }, properties: { id: 'n1', type: 'speed', title: 'Speed 40', note: 'By the shop', done: true, noted_at: '2026-12-28T01:00:00Z', photos: [{ name: 'N001-1.jpg' }] } },
+    { geometry: { type: 'LineString', coordinates: [[1, 2]] } }, null] }));
+  assert.equal(bot.length, 1);
+  assert.deepEqual([bot[0].title, bot[0].done, bot[0].facts], ['Speed 40', true, [['Note', 'By the shop'], ['Noted', '2026-12-28'], ['Pictures', 'N001-1.jpg']]]);
+  assert.deepEqual(C.itemsFromText('\ufeffname;lat;lon\n"A; ""b""";11.5;104.5\nbad;x;y\n').map((x) => [x.title, x.row]), [['A; "b"', 1]]);
+  const lines = C.itemsFromText('Turn: https://www.waze.com/editor?env=row&lat=11.51&lon=104.91&segments=7\n១១.៥២០, ១០៤.៩២០ school sign\nhttps://waze.com/ul?ll=11.53,104.93\nhttps://evil.example/?lat=1&lon=2\nhello');
+  assert.deepEqual(lines.map((x) => [x.title, x.lat, x.ids]), [['Turn', 11.51, [7]], ['school sign', 11.52, []], ['11.53000, 104.93000', 11.53, []]]);
+  assert.deepEqual(C.itemsFromText('{broken'), []);
+});
+
+test('a list can be filtered, sorted, copied back and read back', () => {
+  const items = C.itemsFromText('Road,Sign,Latitude,Longitude\nR1,A,11.5,104.5\nR1,A,11.5,104.5\n,,,\nR2,B,11.6,104.6');
+  assert.equal(new Set(items.map((x) => x.id)).size, 3, 'two equal rows are two places');
+  const list = { name: 'x', items, marks: { [items[0].id]: { seen: true, done: true, ask: false, note: '=1\t2' }, [items[2].id]: { seen: false, done: false, ask: true, note: '' } } };
+  assert.equal(C.listSheet(list, ''), "Yes\tYes\t'=1 2\n\t\t\n\t\t\n\tAsked\t");
+  assert.deepEqual(C.pickItems(list, { todo: true }), [items[1]]);
+  assert.deepEqual(C.pickItems(list, { from: { lat: 11.6, lon: 104.6 } })[0], items[2]);
+  assert.deepEqual(C.pickItems(list, { query: 'r2' }), [items[2]]);
+  assert.deepEqual(C.listFrom(JSON.parse(JSON.stringify(list))).marks, list.marks);
+  assert.equal(C.listFrom({ items: [{ id: 'a', lat: 'x', lon: 1 }] }), null);
+  assert.equal(C.roadNear({ lat: 0.0001, lon: 100 }, [{ id: 1, geometry: { coordinates: [[99.999, 0], [100.001, 0]] } }]).road.id, 1);
+  assert.equal(C.roadNear({ lat: 0.001, lon: 100 }, [{ id: 1, geometry: { coordinates: [[99.999, 0], [100.001, 0]] } }]), null);
+});
