@@ -53,6 +53,9 @@
     let selection = null;
     let metric = !options.imperial;
     let zoom = 18;
+    let middle = null; // with options.follow the view moves with the map
+    const boxes = {};
+    const tracked = [];
     const copy = (x) => JSON.parse(JSON.stringify(x));
     const fire = (name, payload) => (handlers[name] || []).forEach((f) => f(payload));
     const segment = (id) => {
@@ -96,6 +99,8 @@
         save: () => { calls.push('save'); },
       },
       DataModel: {
+        Venues: { getAll: () => copy(options.venues || []) },
+        PermanentHazards: { getAll: () => copy(options.hazards || []) },
         Segments: {
           getAll: () => copy(db.segments),
           getById: ({ segmentId }) => copy(segment(segmentId)),
@@ -163,15 +168,16 @@
         addLayer: ({ layerName }) => { layers[layerName] = []; },
         removeAllFeaturesFromLayer: ({ layerName }) => { layers[layerName] = []; },
         addFeaturesToLayer: ({ layerName, features }) => { layers[layerName].push(...features); },
-        getMapExtent: () => options.extent || [...at(-400, -300), ...at(400, 300)],
+        getMapExtent: () => options.extent || (middle ? [middle.lon - 0.004, middle.lat - 0.003, middle.lon + 0.004, middle.lat + 0.003] : [...at(-400, -300), ...at(400, 300)]),
         getZoomLevel: () => zoom,
-        setMapCenter: (x) => { zoom = x.zoomLevel; calls.push(['setMapCenter', x.lonLat]); },
+        setMapCenter: (x) => { if (options.follow) middle = x.lonLat; zoom = x.zoomLevel; calls.push(['setMapCenter', x.lonLat]); },
         zoomToExtent: () => {},
         drawPoint: () => Promise.reject(new Error('cancelled')),
       },
       StreetView: { open: () => { throw new Error('no panorama'); } },
       Shortcuts: { areShortcutKeysInUse: ({ shortcutKeys }) => (options.takenKeys || []).includes(shortcutKeys), createShortcut: (x) => { shortcuts[x.shortcutId] = x; } },
-      Events: { on: ({ eventName, eventHandler }) => { (handlers[eventName] ||= []).push(eventHandler); } },
+      LayerSwitcher: { addLayerCheckbox: ({ name, isChecked }) => { boxes[name] = isChecked; }, setLayerCheckboxChecked: ({ name, isChecked }) => { boxes[name] = isChecked; } },
+      Events: { trackLayerEvents: ({ layerName }) => { tracked.push(layerName); }, on: ({ eventName, eventHandler }) => { (handlers[eventName] ||= []).push(eventHandler); } },
       Sidebar: { registerScriptTab: () => new Promise(() => {}) },
     };
     // The real one answers with promises
@@ -179,7 +185,7 @@
     const wrapped = later(sdk);
     wrapped.Events = sdk.Events;
     return {
-      sdk: wrapped, calls, layers, shortcuts, fire,
+      sdk: wrapped, calls, layers, boxes, tracked, shortcuts, fire,
       db: () => db,
       select: (...ids) => { selection = ids.length ? { ids, objectType: 'segment' } : null; fire('wme-selection-changed'); },
       saved: () => { past.length = 0; fire('wme-no-edits'); fire('wme-save-finished', { success: true }); },

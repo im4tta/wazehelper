@@ -1,7 +1,7 @@
 /* The checks on their own, with no page and no editor. Run: node --test tests/checks.test.cjs */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { RoadCheckCore: C, ROAD_CHECK_TEXT: TEXT } = require('../road-check.user.js');
+const { RoadCheckCore: C, ROAD_CHECK_TEXT: TEXT, ROAD_CHECK_SCHOOLS } = require('../road-check.user.js');
 const { at } = require('./mock-editor.cjs');
 
 /** Builds roads from short lines such as {id, from, to, line: [[x, y], ...]}, in metres. Junctions follow from the roads. */
@@ -218,4 +218,61 @@ test('a very full screen, almost 4,000 roads, is checked quickly', () => {
   console.log(`${roads.length} roads in ${Math.round(ms)} ms`);
   assert.deepEqual(found.map((f) => f.type), ['node', 'node', 'node', 'node'], 'only the four corners');
   assert.ok(ms < 1500, `took ${Math.round(ms)} ms`);
+});
+
+const SCHOOLS = C.schoolsOf(ROAD_CHECK_SCHOOLS);
+
+test('schools: the list is whole, and says where it comes from', () => {
+  assert.equal(SCHOOLS.length, 242);
+  assert.equal(new Set(SCHOOLS.map((x) => x.key)).size, 242);
+  for (const x of SCHOOLS) {
+    assert.match(x.key, /^\d{11}$/);
+    assert.match(x.km, /[\u1780-\u17ff]/);
+    assert.ok(x.en && x.where.km && x.where.en && x.levels.every((l) => TEXT.en.scLevels[l]), x.key);
+    assert.ok(x.lat > 9.8 && x.lat < 14.8 && x.lon > 102.2 && x.lon < 107.8, x.key);
+  }
+  const code = require('node:fs').readFileSync(require.resolve('../road-check.user.js'), 'utf8');
+  assert.match(code, /© OpenStreetMap contributors,\s*\n?.*Open Database License/);
+});
+
+test('schools: what was recorded decides the status', () => {
+  const s = C.schoolStatus;
+  assert.deepEqual([s(undefined), s({ sign: 'n' }), s({ sign: 'y' }), s({ sign: 'y', speed: 30 }), s({ sign: 'y', speed: 0, spot: [1, 2] }), s({ sign: 'y', speed: 30, spot: [1, 2], done: true }), s({ sign: '', note: 'x' }), s({ sign: '', note: '' })],
+    ['', 'none', 'part', 'part', 'sign', 'done', 'part', '']);
+});
+
+test('schools: by road, by province, by words in either language, unchecked only, nearest first', () => {
+  const road = C.pickSchools(SCHOOLS, { road: '21A' });
+  assert.ok(road.length && road.every((x) => x.road === '21A'));
+  assert.ok(C.pickSchools(SCHOOLS, { province: 'srp' }).every((x) => x.where.en.endsWith('Siem Reap')));
+  assert.ok(C.pickSchools(SCHOOLS, { query: 'puok high' }).some((x) => x.key === '17071002901'));
+  assert.ok(C.pickSchools(SCHOOLS, { query: 'បឹងត្របែក' }).some((x) => x.key === '12010816901'));
+  const left = C.pickSchools(SCHOOLS, { todo: true, answers: { [SCHOOLS[0].key]: { sign: 'n' }, [SCHOOLS[1].key]: { sign: 'y' } } });
+  assert.equal(left.length, 241);
+  assert.equal(left[0], SCHOOLS[1], 'a started one stays');
+  const near = C.pickSchools(SCHOOLS, { from: SCHOOLS[50] });
+  assert.equal(near[0], SCHOOLS[50]);
+  for (let i = 1; i < near.length; i++) assert.ok(C.metresApart(SCHOOLS[50], near[i - 1]) <= C.metresApart(SCHOOLS[50], near[i]));
+});
+
+test('schools: finds the school places and school zones near one, and nothing else', () => {
+  const x = SCHOOLS[0];
+  const at = (metres) => [x.lon, x.lat + metres / 111320];
+  const point = (metres) => ({ type: 'Point', coordinates: at(metres) });
+  const { places, zones } = C.aroundSchool(x, [
+    { name: 'Far', categories: ['SCHOOL'], geometry: point(400) }, { name: 'B', categories: ['SCHOOL'], geometry: point(200) }, { name: 'A', categories: ['SCHOOL'], geometry: point(50) },
+    { name: 'Shop', categories: ['MARKET'], geometry: point(10) }, { name: 'Broken', categories: ['SCHOOL'], geometry: null },
+  ], [{ type: 'SCHOOL_ZONE', name: null, speedLimit: 30, geometry: { type: 'Polygon', coordinates: [[at(100), at(160), [x.lon + 0.001, x.lat + 0.001], at(100)]] } }, { type: 'SPEED_BUMP', geometry: point(5) }]);
+  assert.deepEqual(places.map((p) => p.name), ['A', 'B']);
+  assert.equal(zones.length, 1);
+  assert.equal(zones[0].speed, 30);
+  assert.ok(Math.abs(zones[0].metres - 100) < 2);
+});
+
+test('schools: the copy for a spreadsheet has one line for every school, in list order', () => {
+  const [a, b, c] = SCHOOLS;
+  const lines = C.schoolSheet(SCHOOLS, { [a.key]: { sign: 'y', speed: 30, done: true, note: 'by\tthe\ngate' }, [b.key]: { sign: 'n', note: '=1+1' }, [c.key]: { sign: 'y', speed: 0 } }).split('\n');
+  assert.equal(lines.length, 242);
+  assert.ok(lines.every((l) => l.split('\t').length === 3));
+  assert.deepEqual(lines.slice(0, 4), ['Sign, 30 km/h\tYes\tby the gate', "No sign\t\t'=1+1", 'Sign, no speed\t\t', '\t\t']);
 });
