@@ -4,13 +4,13 @@ An unofficial helper for the Waze Map Editor, in Khmer and English. It helps Khm
 
 Not made, approved or supported by Waze.
 
-**About version 4.2.0:** every check and button passes automatic tests in a stand-in for the editor. The new parts still need more use by signed-in editors in the real one, so try them in practice mode first and look over every change before you save or send it.
+**About version 4.3.0:** every check and button passes automatic tests in a stand-in for the editor. The new parts still need more use by signed-in editors in the real one, so try them in practice mode first and look over every change before you save or send it.
 
 ## ខ្មែរ
 
 ជំនួយក្រៅផ្លូវការសម្រាប់ Waze Map Editor។ វាជួយអ្នករកកំហុសលើផ្លូវ កែម្ដងមួយផ្លូវ ដាក់ឈ្មោះផ្លូវឱ្យត្រឹមត្រូវ និងរៀនម្ដងមួយជំហាន។ វាមិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។
 
-**អំពីកំណែ 4.2.0៖** ការពិនិត្យ និងប៊ូតុងទាំងអស់បានឆ្លងកាត់ការសាកល្បងស្វ័យប្រវត្តិ ក្នុងកម្មវិធីសាកល្បងដែលធ្វើត្រាប់តាមកម្មវិធីពិត។ មុខងារថ្មីៗនៅត្រូវការការសាកល្បងបន្ថែមក្នុងកម្មវិធីពិត។ សូមសាកវាក្នុង Practice mode មុនសិន ហើយពិនិត្យការកែនីមួយៗ មុនរក្សាទុក ឬផ្ញើ។
+**អំពីកំណែ 4.3.0៖** ការពិនិត្យ និងប៊ូតុងទាំងអស់បានឆ្លងកាត់ការសាកល្បងស្វ័យប្រវត្តិ ក្នុងកម្មវិធីសាកល្បងដែលធ្វើត្រាប់តាមកម្មវិធីពិត។ មុខងារថ្មីៗនៅត្រូវការការសាកល្បងបន្ថែមក្នុងកម្មវិធីពិត។ សូមសាកវាក្នុង Practice mode មុនសិន ហើយពិនិត្យការកែនីមួយៗ មុនរក្សាទុក ឬផ្ញើ។
 
 ### ដំឡើង
 
@@ -129,6 +129,7 @@ Each change stays unsaved in the editor until you save or send it. **Undo** take
 
 | Part | What it does |
 | --- | --- |
+| List | Imports places from the Telegram bot's file, Excel, CSV or Waze links, and goes through them one by one. It shows the road and lock in Waze, keeps your results, and copies a request when a road is locked above your level. The list stays in your browser |
 | Schools | Public schools beside national roads to check, what Waze already has there, and a request to copy |
 | Colors | Shows roads with a problem, no name, no Khmer name, no speed limit, a dead end, an unpaved surface or a lock above your level |
 | Review | A last look before you save, a note for the reviewer, and the suggestions waiting in the area you have open |

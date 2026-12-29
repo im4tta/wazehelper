@@ -62,7 +62,7 @@ async function open(options = {}) {
   }
   return ui;
 }
-const en = (more = {}) => ({ lang: 'en', scope: 'all', news: 4.2, startHide: true, ...more });
+const en = (more = {}) => ({ lang: 'en', scope: 'all', news: 4.3, startHide: true, ...more });
 const E = TEXT.en;
 
 test('every text, button name and lesson exists in both languages', () => {
@@ -87,7 +87,7 @@ test('no page shows a missing text, in either language', async () => {
     const ui = await open({ saved: en({ lang }), rank: 1 });
     ui.editor.select(3);
     await wait(40);
-    for (const id of ['check', 'road', 'schools', 'colors', 'review', 'guide']) {
+    for (const id of ['check', 'road', 'list', 'schools', 'colors', 'review', 'guide']) {
       await ui.tab(id);
       assert.doesNotMatch(ui.text(), /undefined|\[object|\{\w+\}|NaN/, `${lang} ${id}`);
     }
@@ -108,7 +108,7 @@ test('settings from version 2.0.2 and 3.0.0 carry over, with a short note on wha
   await ui.press(E.newsOk);
   const now = ui.store();
   for (const [k, v] of Object.entries(old)) if (k !== 'sent') assert.deepEqual(now[k], v, k);
-  assert.equal(now.news, 4.2);
+  assert.equal(now.news, 4.3);
   assert.doesNotMatch(ui.text(), /New in version 4/);
 });
 
@@ -568,4 +568,47 @@ test('Phnom Penh: broken records are dropped, good ones stay, and all five show 
     assert.deepEqual(zones.angre, { a: good, done: false, note: '' });
     assert.deepEqual(ui.errors, []);
   }
+});
+
+test('a pasted list is checked one by one, is kept in the browser, and changes nothing on the map', async () => {
+  const E = TEXT.en;
+  const ui = await open({ saved: en(), rank: 0 });
+  const road = ui.editor.db().segments[0];
+  const [lon, lat] = road.geometry.coordinates[0];
+  await ui.tab('list');
+  await ui.press(E.liPasteOpen);
+  const box = ui.root.querySelector('[data-k="li-text"]');
+  let reached = false;
+  ui.window.document.addEventListener('keydown', () => { reached = true; });
+  ui.key(box, 'q');
+  assert.ok(!reached, 'typing in the box does not press the editor\'s keys');
+  await ui.type('li-text', 'nothing here');
+  await ui.press(E.liPasteGo);
+  assert.match(ui.text(), new RegExp(E.liNothing.slice(0, 20)));
+  await ui.type('li-text', `${lat.toFixed(7)}, ${lon.toFixed(7)} Wrong speed\n20.00000, 100.00000 No road`);
+  await ui.press(E.liPasteGo);
+  assert.match(ui.text(), /Places: 2 · done: 0/);
+  await ui.press(E.goNext, 80);
+  assert.match(ui.text(), /Wrong speed/);
+  assert.ok(ui.editor.calls.some(([m, x]) => m === 'setMapCenter' && Math.abs(x.lat - lat) < 1e-6));
+  assert.ok(ui.root.querySelector('[data-k="li-edit"]'), 'the road at the place is found');
+  assert.equal(ui.editor.layers['Road Check list'].length, 2);
+  await ui.press(ui.root.querySelector('[data-k="li-seen"]'));
+  await ui.press(ui.root.querySelector('[data-k="li-done"]'));
+  await ui.type('li-note', 'Sign says 40');
+  await ui.press(E.liAsk);
+  assert.match(ui.copied.at(-1), /Map edit request: Wrong speed\nSeen on site\.\nSign says 40\nPermalink: https:/);
+  await ui.press(E.liSheet);
+  assert.equal(ui.copied.at(-1), 'Yes\tYes\tSign says 40\n\t\t');
+  await ui.press(E.goNext, 80);
+  assert.match(ui.text(), new RegExp(E.liNoRoad.slice(0, 20)));
+  const kept = JSON.parse(ui.window.localStorage.getItem(`${STORE}:marks`));
+  assert.equal(Object.values(kept[E.liPasted])[0].note, 'Sign says 40');
+  assert.equal(JSON.parse(ui.window.localStorage.getItem(`${STORE}:lists`))[0].items.length, 2);
+  await ui.press(E.liDrop);
+  await ui.press(E.liDropSure);
+  assert.equal(ui.window.localStorage.getItem(`${STORE}:lists`), '[]');
+  assert.ok(ui.editor.calls.every(([m]) => !/^(update|add|delete)/.test(m)), 'no edits');
+  assert.deepEqual(ui.requests, []);
+  assert.deepEqual(ui.errors, []);
 });
