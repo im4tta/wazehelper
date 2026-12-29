@@ -7,6 +7,7 @@ const { chromium } = require('playwright');
 
 const read = (name) => fs.readFileSync(path.join(__dirname, name), 'utf8');
 const files = { script: read('../road-check.user.js'), mock: read('mock-editor.cjs'), tests: read('panel.test.cjs') };
+files.withSchools = require('../waiting/put-schools-back.cjs').merge(files.script);
 
 /* In the page: small stand-ins for node:test, node:assert and jsdom. Each "JSDOM" is a frame. */
 async function inPage({ files, only }) {
@@ -54,7 +55,7 @@ async function inPage({ files, only }) {
   const mock = load(files.mock, null);
   load(files.tests, (name) => ({
     'node:test': (title, run) => tests.push({ title, run }), 'node:assert/strict': assert, 'node:fs': { readFileSync: () => files.script },
-    'node:path': { join: (...x) => x.join('/') }, jsdom: { JSDOM }, './mock-editor.cjs': mock, '../road-check.user.js': script,
+    'node:path': { join: (...x) => x.join('/') }, jsdom: { JSDOM }, './mock-editor.cjs': mock, '../road-check.user.js': script, '../waiting/put-schools-back.cjs': { merge: () => files.withSchools },
   })[name], '');
   const results = [];
   for (const { title, run } of tests.filter((x) => x.title.includes(only))) {
@@ -70,7 +71,7 @@ async function inPage({ files, only }) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' }));
   await page.goto('https://www.waze.com/editor');

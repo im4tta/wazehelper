@@ -2,9 +2,9 @@
 // @name         Road Check for Waze Map Editor (ពិនិត្យផ្លូវ)
 // @name:km      ពិនិត្យផ្លូវ សម្រាប់ Waze Map Editor
 // @namespace    https://github.com/im4tta
-// @version      4.3.0
-// @description  Helps Khmer map editors find road mistakes, fix one road at a time, write road names in English and Khmer, and learn step by step. Khmer and English. It never saves or sends for you. Unofficial.
-// @description:km  ជួយអ្នកកែផែនទីខ្មែររកកំហុសលើផ្លូវ កែម្ដងមួយផ្លូវ ដាក់ឈ្មោះផ្លូវជាអង់គ្លេស និងខ្មែរ ហើយរៀនម្ដងមួយជំហាន។ មានភាសាខ្មែរ និងអង់គ្លេស។ មិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។ មិនមែនជាកម្មវិធីផ្លូវការរបស់ Waze ទេ។
+// @version      4.4.0
+// @description  Helps Khmer map editors find road mistakes, fix one road at a time with a look before each change, write road names in English and Khmer, and learn step by step. Khmer and English. It never saves or sends for you. Unofficial.
+// @description:km  ជួយអ្នកកែផែនទីខ្មែររកកំហុសលើផ្លូវ កែម្ដងមួយផ្លូវ ដោយមើលមុនកែ ដាក់ឈ្មោះផ្លូវជាអង់គ្លេស និងខ្មែរ ហើយរៀនម្ដងមួយជំហាន។ មានភាសាខ្មែរ និងអង់គ្លេស។ មិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។ មិនមែនជាកម្មវិធីផ្លូវការរបស់ Waze ទេ។
 // @author       Meta (Neural Collective)
 // @license      MIT
 // @homepageURL  https://github.com/im4tta/wazehelper
@@ -25,26 +25,30 @@
  *   - lists likely mistakes, with a ring on the map for each one
  *   - colors the roads with a problem, or with no name, no Khmer name, no speed limit and so on
  *   - teaches: first steps, short lessons, editor words and Cambodian rules, in Khmer and English
+ *   - reminds you to save after a few edits, and tells you when a save did not work
  *   - gives you one last look before you save, and writes a note for the reviewer that you can copy
+ *   - writes a message for your team when you find a mistake of your own, so that it can be fixed soon
  *   - lists the suggestions that wait for review in the area you have open
- *   - lists public schools beside national roads to look at, and what Waze already has near each one.
- *     The list is inside this file. It never says that a school zone exists, and it can't add one
  *   - goes one by one through a list of places that you import from a file or paste. The list stays in this browser
  *
- * What it changes, and only when you press a button
+ * What it changes, and only after you press twice
+ *   The first press shows the change: which road, what it is now and what it will be. The second press makes it.
  *   - one road at a time: its names, Street to None, road type, speed limit, unpaved
- *   - one junction at a time: allow all turns
+ *   - one road at one junction: allows its turns there, when all of them are off
  *   - cuts one road at the place you click, or a loop into 3 parts
  *   - splits one two-way road into two one-way roads side by side
  *   - your own editor setting for units (miles or metric)
- *   Each change waits in the editor as an unsaved edit, and Undo takes it back.
+ *   Each change waits in the editor as an unsaved edit, and Undo takes it back. The script reads the road again
+ *   afterwards. If the result isn't what it showed, it undoes its own steps and says so.
+ *   With 10 unsaved edits its buttons wait until you have saved. (The units setting is the one thing that changes at once.)
  *
  * What it never does
  *   - it never saves or sends, and never deletes a road
  *   - it never works through several roads with one press
+ *   - it can't tell whether a name, a speed or a turn is true. That stays with you
  *   - it makes no network request. A link to a forum opens only when you press it,
  *     and moving the map or opening Street View is done by the editor itself
- *   - it keeps its notes (settings, quick buttons, what you marked, your steps and counts) only in this browser
+ *   - it keeps its notes (settings, quick buttons, what you marked, your steps, your counts and your last 30 changes) only in this browser
  *
  * Thanks to the authors of Waze Parallel Segments (J0N4S13, kid4rm90s), WME Segment Scissors
  * (Christopher Wilkinson) and WME Validator (berestovskyy) for the ideas behind the split,
@@ -612,19 +616,6 @@ const RoadCheckCore = (() => {
       .map((x) => x.id);
   }
 
-  /**
-   * What someone saved with the script on, from counts kept per day.
-   * @param {object} days such as {'2026-12-25': 4}
-   * @returns {{today, week, streak}} streak: days in a row, up to today or yesterday
-   */
-  function workOf(days, now = new Date()) {
-    const at = (back) => days[dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - back))] || 0;
-    let week = 0;
-    for (let i = 0; i < 7; i++) week += at(i);
-    let streak = 0;
-    for (let i = at(0) ? 0 : 1; at(i); i++) streak++;
-    return { today: at(0), week, streak };
-  }
   const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
   /* ---- schools: a list of places to look at ---- */
@@ -950,352 +941,16 @@ const RoadCheckCore = (() => {
       }))].map((row) => row.map(cell).join('\t')).join('\n');
   }
 
-  return { placeInLink, itemsFromRows, itemsFromText, itemsFromXlsx, listFrom, pickItems, listSheet, roadNear, validDay, nextStep, legState, guideStatus, guideRequest, guideSheet, schoolsOf, metresApart, schoolStatus, pickSchools, aroundSchool, schoolSheet, tidyName, scriptOf, writeInFull, khmerFor, englishFor, splitName, toKhmerDigits, lockOf, workOf, dayKey, check, pick, sentToday, carriageways, pointAlong, metresOf, cutAt, projector, nearestOnLine, segmentIntersection, DEFAULTS, ORDER };
+  return { placeInLink, itemsFromRows, itemsFromText, itemsFromXlsx, listFrom, pickItems, listSheet, roadNear, validDay, nextStep, legState, guideStatus, guideRequest, guideSheet, schoolsOf, metresApart, schoolStatus, pickSchools, aroundSchool, schoolSheet, tidyName, scriptOf, writeInFull, khmerFor, englishFor, splitName, toKhmerDigits, lockOf, dayKey, check, pick, sentToday, carriageways, pointAlong, metresOf, cutAt, projector, nearestOnLine, segmentIntersection, DEFAULTS, ORDER };
 })();
 
 /* SCHOOLS START */
-// Public schools beside Cambodia's national roads: where to look, not what to draw.
-// Names, districts and codes: Ministry of Education school list (EMIS), 2025-2026.
-// Points on the road: made with OpenStreetMap data, © OpenStreetMap contributors,
-// Open Database License (ODbL) 1.0. This list is offered under the same license.
-// It does not say that a school zone or a speed limit exists. Don't copy the points
-// into Waze. Generated by tools/make_road_schools.py in im4tta/wazekhbot.
-const ROAD_CHECK_SCHOOLS = {
-  provinces: {"srp": ["ខេត្តសៀមរាប", "Siem Reap"], "pnh": ["រាជធានីភ្នំពេញ", "Phnom Penh"], "tko": ["ខេត្តតាកែវ", "Takeo"], "kcm": ["ខេត្តកំពង់ចាម", "Kampong Cham"], "kth": ["ខេត្តកំពង់ធំ", "Kampong Thom"], "svr": ["ខេត្តស្វាយរៀង", "Svay Rieng"], "shv": ["ខេត្តព្រះសីហនុ", "Preah Sihanouk"], "pvg": ["ខេត្តព្រៃវែង", "Prey Veng"], "kdl": ["ខេត្តកណ្ដាល", "Kandal"], "btb": ["ខេត្តបាត់ដំបង", "Battambang"], "tbk": ["ខេត្តត្បូងឃ្មុំ", "Tboung Khmum"], "kch": ["ខេត្តកំពង់ឆ្នាំង", "Kampong Chhnang"], "kpt": ["ខេត្តកំពត", "Kampot"], "ksp": ["ខេត្តកំពង់ស្ពឺ", "Kampong Speu"], "pst": ["ខេត្តពោធិ៍សាត់", "Pursat"], "omc": ["ខេត្តឧត្ដរមានជ័យ", "Oddar Meanchey"], "bmc": ["ខេត្តបន្ទាយមានជ័យ", "Banteay Meanchey"], "kkg": ["ខេត្តកោះកុង", "Koh Kong"], "pvh": ["ខេត្តព្រះវិហារ", "Preah Vihear"], "rtk": ["ខេត្តរតនគិរី", "Ratanakiri"]},
-  // [Ministry code, national road, Khmer, English, levels (Primary, Secondary, High), province, district, lat, lon, make sure which school it is]
-  // The best ones to visit come first.
-  rows: [
-    ["17071002901", "6", "វិទ្យាល័យ ចំណេះទូទៅ និងបច្ចេកទេសពួក", "Puok High School", "H", "srp", "Puok", 13.4356, 103.7398, 0],
-    ["12010816901", "1", "វិទ្យាល័យ បឹងត្របែក", "Boeung Trabek High School", "H", "pnh", "Chamkar Morn", 11.5338, 104.924, 0],
-    ["21090121004", "3", "សាលាបឋមសិក្សា អង្គតាសោម + វិទ្យាល័យ សម្តេចអគ្គមហាសេនាបតីតេជោ ហ៊ុន សែន អង្គតាសោម", "Ang Ta Som Primary School + Samdech Techo Hun Sen Ang Ta Som High School", "PH", "tko", "Tramkak", 11.0063, 104.6709, 0],
-    ["03030804901", "6", "វិទ្យាល័យ ហ៊ុន សែន ស្គន់", "Hun Sen Skun High School", "H", "kcm", "Cheung Prey", 12.0541, 105.0603, 0],
-    ["21021102029", "3", "សាលាបឋមសិក្សា ត្រាំខ្នារ + វិទ្យាល័យ សុខអាន ត្រាំខ្នារ", "Tram Khnar Primary School + Sok An Tram Khnar High School", "PH", "tko", "Bati", 11.2958, 104.7064, 0],
-    ["12020704019", "3", "សាលាបឋមសិក្សា ពងទឹក + វិទ្យាល័យ ពងទឹក", "Porng Teuk Primary School + Porng Teuk High School", "PH", "pnh", "Dangkor", 11.4664, 104.814, 1],
-    ["06010212902", "6", "វិទ្យាល័យ ជា ស៊ីម កំពង់ថ្ម", "Chea Sim Kampong Thmar High School", "H", "kth", "Baray", 12.4875, 105.1211, 0],
-    ["21070515704", "3", "អនុវិទ្យាល័យ អង្គជុំ", "Ang Chum Secondary School", "S", "tko", "Samrong", 11.196, 104.6912, 0],
-    ["20080203902", "1", "វិទ្យាល័យ ចំណេះទូទៅនិងបច្ចេកទេសបាវិត", "Bavet General and Technical High School", "H", "svr", "Bavet", 11.065, 106.1401, 0],
-    ["03060913901", "7", "វិទ្យាល័យ សម្តេចជួនណាត", "Samdech Chuon Nat High School", "H", "kcm", "Kampong Siem", 12.0302, 105.4083, 0],
-    ["17101002902", "6", "វិទ្យាល័យ សម្ដេចឳ", "Samdech Euv High School", "H", "srp", "Siemreap", 13.3885, 103.815, 0],
-    ["18021402023", "4", "សាលាបឋមសិក្សា ហ៊ុនសែន វាលរេញ + វិទ្យាល័យ ហ៊ុនសែន វាលរេញ", "Hun Sen Veal Renh Primary School + Hun Sen Veal Renh High School", "PH", "shv", "Prey Nup", 10.7128, 103.8172, 0],
-    ["12031005904", "5", "វិទ្យាល័យ ហ៊ុន សែន ប៊ុន រ៉ានី វត្តភ្នំ", "Hun Sen Bun Rany Wat Phnom High School", "H", "pnh", "Daun Penh", 11.5855, 104.9179, 0],
-    ["03030804029", "6", "សាលាបឋមសិក្សា ស្គន់", "Skun Primary School", "P", "kcm", "Cheung Prey", 12.0544, 105.0623, 0],
-    ["14020407702", "8", "អនុវិទ្យាល័យ សម្ដេចឪ", "Samdech Euv Secondary School", "S", "pvg", "Kamchay Mear", 11.6255, 105.7583, 0],
-    ["14020604023", "8", "សាលាបឋមសិក្សា ស្មោង + អនុវិទ្យាល័យ ស្មោង", "Smaung Primary School + Smong Secondary School", "PS", "pvg", "Kamchay Mear", 11.5529, 105.6209, 0],
-    ["17090608022", "6", "សាលាបឋមសិក្សា ស្វាយធំ + វិទ្យាល័យ ហ៊ុន សែន ស្វាយធំ", "Svay Thom Primary School + Hun Sen Svay Thom High School", "PH", "srp", "Prasat Bakorng", 13.3537, 103.9197, 0],
-    ["12101303027", "6", "សាលាបឋមសិក្សា ចំបក់មាស + អនុវិទ្យាល័យ ចំបក់មាស", "Chambak Meas Primary School + Chambak Meas Secondary School", "PS", "pnh", "Chroy Changvar", 11.7086, 104.9458, 0],
-    ["08020603019", "1", "សាលាបឋមសិក្សា ហ៊ុន សែន ស្លាកែត", "Hun Sen Slaket Primary School", "P", "kdl", "Kean Svay", 11.5045, 105.0626, 0],
-    ["03060102713", "7", "អនុវិទ្យាល័យ អង្គរ", "Angkor Secondary School", "S", "kcm", "Kampong Siem", 12.0015, 105.4428, 0],
-    ["08011602902", "2", "វិទ្យាល័យ ព្រែកស្លែង", "Prek Sleng High School", "H", "kdl", "Kandal Stung", 11.3771, 104.8641, 0],
-    ["08012201703", "2", "អនុវិទ្យាល័យ សៀមរាប", "Siemreap Secondary School", "S", "kdl", "Kandal Stung", 11.3996, 104.8638, 0],
-    ["02060306031", "5", "សាលាបឋមសិក្សា កាឡោមភ្លុក + វិទ្យាល័យ កាឡោមភ្លុក", "Kalom Phlouk Primary School + Kalom Phlouk High School", "PH", "btb", "Maung Russey", 12.7127, 103.5496, 0],
-    ["18021203025", "3", "សាលាបឋមសិក្សា ព្រែកសង្កែ", "Prek Sangke Primary School", "P", "shv", "Prey Nup", 10.6446, 103.9134, 0],
-    ["03030609019", "6", "សាលាបឋមសិក្សា ហ៊ុន សែន សំពងជ័យ + វិទ្យាល័យ ហ៊ុន សែន សំពងជ័យ", "Hun Sen Samporng Chey Primary School + Hun Sen Samporng Chey High School", "PH", "kcm", "Cheung Prey", 12.1871, 105.1265, 0],
-    ["21080206007", "2", "សាលាបឋមសិក្សា អង្គមេត្រី + អនុវិទ្យាល័យ អង្គមេត្រី", "Ang Metrei Primary School + Ang Metrei Secondary School", "PS", "tko", "Daunkeo", 11.0373, 104.7604, 0],
-    ["12130201903", "1", "វិទ្យាល័យ ព្រះយុគន្ធរ", "Preah Yukunthor High School", "H", "pnh", "Boeng Keng Kang", 11.5553, 104.9206, 0],
-    ["20070306010", "1", "សាលាបឋមសិក្សា ម៉ឹង សំផន", "Moeung Samphan Primary School", "P", "svr", "Svay Teap", 11.036, 105.9355, 0],
-    ["20060105901", "1", "វិទ្យាល័យ ស្វាយរៀង", "Svay Rieng High School", "H", "svr", "Svay Rieng", 11.0883, 105.8037, 0],
-    ["06030902901", "6", "វិទ្យាល័យ កំពង់ធំ", "Kampong Thom High School", "H", "kth", "Stung Sen", 12.73, 104.8919, 0],
-    ["25100805901", "7", "វិទ្យាល័យ ប៊ុន រ៉ានី ហ៊ុន សែន មេមត់", "Bun Rany Hun Sen Memot High School", "H", "tbk", "Memot", 11.829, 106.1726, 0],
-    ["02060107701", "5", "អនុវិទ្យាល័យ មោងឫស្សី + វិទ្យាល័យ មោងឫស្សី", "Maung Russey Secondary School + Maung Russey High School", "SH", "btb", "Maung Russey", 12.7827, 103.4426, 0],
-    ["06010801705", "6", "អនុវិទ្យាល័យ ហ៊ុនសែន ទួលដំណាក់", "Hun Sen Tuol Damnak Secondary School", "S", "kth", "Baray", 12.4494, 105.1063, 0],
-    ["21100601018", "2", "សាលាបឋមសិក្សា ព្រៃសណ្ដែក", "Prey Sandek Primary School", "P", "tko", "Traing", 10.8988, 104.784, 0],
-    ["08020302901", "1", "វិទ្យាល័យ ជ័យវរ្ម័នទី៧", "Jayavarman 7 High School", "H", "kdl", "Kean Svay", 11.4987, 105.0848, 0],
-    ["14030701053", "1", "សាលាបឋមសិក្សា ទួលរកា + វិទ្យាល័យ ប៊ុន រ៉ានី ហ៊ុន សែន កំពង់ត្របែក", "Tuol Roka Primary School + Bun Rany Hun Sen Kampong Trabek High School", "PH", "pvg", "Kampong Trabek", 11.1467, 105.4702, 0],
-    ["03130317905", "7", "វិទ្យាល័យ ហ៊ុន សែន ព្រៃទទឹង", "Hun Sen Prey Toteung High School", "H", "kcm", "Prey Chhor", 12.058, 105.2515, 0],
-    ["14080102902", "8", "វិទ្យាល័យ ហ៊ុន សែន កំពង់ពពិល", "Hun Sen Kampong Popil High School", "H", "pvg", "Pearaing", 11.6561, 105.1391, 0],
-    ["21020104901", "2", "វិទ្យាល័យ ប៊ុនរ៉ានីហ៊ុនសែនបាទី", "Bun Rany Hun Sen Bati High School", "H", "tko", "Bati", 11.2354, 104.8092, 0],
-    ["04050601903", "5", "វិទ្យាល័យ ចំណេះទូទៅ និងបច្ចេកទេសព្រះបាទសម្ដេចព្រះបរមនាថ នរោត្ដម សីហមុនី", "Preah Bat Samdech Preah Boromneath Norodom Sihamoni General and Technical High School", "H", "kch", "Kampong Tralach", 11.9424, 104.7153, 0],
-    ["04061104029", "53", "សាលាបឋមសិក្សា គីរីសុវណ្ណវង្ស + អនុវិទ្យាល័យ គិរីសុវណ្ណវង្ស", "Kiri Sovann Vong Primary School + Kiri Sovann Vong Secondary School", "PS", "kch", "Rolea Pa-ir", 12.2301, 104.6423, 0],
-    ["14020601901", "8", "វិទ្យាល័យ ហ៊ុន សែន កំចាយមារ", "Kamchay Mear High School", "H", "pvg", "Kamchay Mear", 11.5696, 105.6558, 0],
-    ["03130820901", "7", "វិទ្យាល័យ នរណឫទ្ធិ គន្ធបុប្ផា", "Norodom Ranariddh Kunthakbopha High School", "H", "kcm", "Prey Chhor", 12.0551, 105.2789, 0],
-    ["14090501018", "1", "សាលាបឋមសិក្សា ព្រះជីវ៍ធំ", "Preah Chi Thom Primary School", "P", "pvg", "Preah Sdech", 11.2186, 105.346, 0],
-    ["08021103036", "1", "សាលាបឋមសិក្សា សំរោងធំ + វិទ្យាល័យ សាន់នីវូសំរោងធំ", "Samrong Thom Primary School + Sun Niwu Samrong Thom High School", "PH", "kdl", "Kean Svay", 11.4178, 105.2162, 0],
-    ["03010102901", "6", "វិទ្យាល័យ ហ៊ុន សែន បាធាយ", "Hun Sen Batheay High School", "H", "kcm", "Batheay", 11.9866, 104.9417, 0],
-    ["14020407016", "8", "សាលាបឋមសិក្សា ក្របៅចាស់", "Krabao Chas Primary School", "P", "pvg", "Kamchay Mear", 11.6254, 105.7584, 0],
-    ["06091409903", "6", "វិទ្យាល័យ ហ៊ុន សែន តាំងគោក", "Hun Sen Taing Kauk High School", "H", "kth", "Taing Kauk", 12.2347, 105.124, 0],
-    ["21100309902", "2", "វិទ្យាល័យ វីទ្យាល័យ សុខ អាន ថ្នល់បំបែក", "Sok An Thnal Bambek High School", "H", "tko", "Traing", 10.8101, 104.8072, 0],
-    ["17040312901", "6", "វិទ្យាល័យ កំពង់ក្តី", "Kampong Kdei High School", "H", "srp", "Chi Kreng", 13.1059, 104.3602, 0],
-    ["08091003905", "5", "វិទ្យាល័យ ហ៊ុន សែន ព្រែកតាទែន", "Hun Sen Prek Ta Ten High School", "H", "kdl", "Ponhea Leu", 11.7387, 104.8289, 0],
-    ["14100204005", "8", "សាលាបឋមសិក្សា ស្វាយបូព្រឹក្ស", "Svay Bo Preuk Primary School", "P", "pvg", "Svay Antor", 11.5867, 105.4697, 0],
-    ["17070512014", "6", "សាលាបឋមសិក្សា សម្តេចក្រុមព្រះនរោត្តមរណឫទ្ធិ", "Samdech Krom Preah Norodom Ranariddh Primary School", "P", "srp", "Puok", 13.4299, 103.749, 0],
-    ["08020102706", "1", "អនុវិទ្យាល័យ បន្ទាយដែក", "Banteay Dek Secondary School", "S", "kdl", "Kean Svay", 11.4674, 105.145, 0],
-    ["12090523040", "4", "សាលាបឋមសិក្សា អូដឹម", "O Deum Primary School", "P", "pnh", "Po Senchey", 11.5298, 104.8032, 0],
-    ["08120902018", "21B", "សាលាបឋមសិក្សា ព្រែកជ្រៃ + អនុវិទ្យាល័យ ព្រែកជ្រៃ", "Prek Chrey Primary School + Prek Chrey Secondary School", "PS", "kdl", "Sampeuv Poun", 10.967, 105.1042, 0],
-    ["17101202045", "6", "សាលាបឋមសិក្សា សៀងណាំសណ្តាន់", "Sieng Nam Sandann Primary School", "P", "srp", "Siemreap", 13.397, 103.8012, 0],
-    ["18020404006", "4", "សាលាបឋមសិក្សា ហ៊ុន សែន ត្រពាំងគា", "Hun Sen Trapaing Kea Primary School", "P", "shv", "Prey Nup", 10.7819, 103.807, 0],
-    ["17100209008", "6", "សាលាបឋមសិក្សា គោកប៉ាទ្រី", "Kauk Patry Primary School", "P", "srp", "Siemreap", 13.378, 103.8321, 0],
-    ["08070304901", "6", "វិទ្យាល័យ សម្តេចអគ្គមហាធម្មពោធិសាល ជា ស៊ីម ព្រែកអញ្ចាញ", "Chea Sim Prek Anhchanh High School", "H", "kdl", "Muk Kampoul", 11.7386, 104.9786, 0],
-    ["21070722023", "2", "សាលាបឋមសិក្សា ប៊ុនរ៉ានី ហ៊ុនសែន នាងខ្មៅ", "Bun Rany Hun Sen Neang Khmao Primary School", "P", "tko", "Samrong", 11.1944, 104.7845, 0],
-    ["17101203046", "6", "សាលាបឋមសិក្សា ជ័យ", "Chey Primary School", "P", "srp", "Siemreap", 13.4082, 103.783, 0],
-    ["17070501011", "6", "សាលាបឋមសិក្សា ខ្នាត + អនុវិទ្យាល័យ ខ្នាត", "Khnat Primary School + Khnat Secondary School", "PS", "srp", "Puok", 13.4184, 103.7677, 0],
-    ["21040202005", "2", "សាលាបឋមសិក្សា សុខ អាន ទន្លាប់", "Sok An Tunloap Primary School", "P", "tko", "Kirivong", 10.6458, 104.874, 0],
-    ["04050503024", "5", "សាលាបឋមសិក្សា ផ្សារត្រាច", "Phsar Trach Primary School", "P", "kch", "Kampong Tralach", 11.8453, 104.7232, 0],
-    ["12120504703", "5", "អនុវិទ្យាល័យ ព្រែកព្នៅ", "Prek Pneuv Secondary School", "S", "pnh", "Prek Pnov", 11.6599, 104.8629, 0],
-    ["12111001023", "1", "សាលាបឋមសិក្សា ព្រែកឯង", "Prek Eng Primary School", "P", "pnh", "Chbar Ampov", 11.5331, 104.9842, 0],
-    ["25160601021", "7", "សាលាបឋមសិក្សា ទួលវិហារ", "Tuol Vihear Primary School", "P", "tbk", "Tbaung Khmum", 11.9568, 105.5314, 0],
-    ["17100209708", "6", "អនុវិទ្យាល័យ សម្តេចតេជោ ហ៊ុន សែន គ្រួស", "Hun Sen Kruos Secondary School", "S", "srp", "Siemreap", 13.3728, 103.8405, 0],
-    ["18060303003", "4", "សាលាបឋមសិក្សា មិត្តភាពព្រះសីហនុ ជាំង ស៊ូ + អនុវិទ្យាល័យ បិតត្រាងមិត្តភាពព្រះសីហនុជាំងស៊ូ", "Bet Trang Primary School + Bet Trang Secondary School", "PS", "shv", "Kampong Sorm", 10.6019, 103.6232, 0],
-    ["08031305034", "8", "សាលាបឋមសិក្សា ព្រៃធំ", "Prey Thom Primary School", "P", "kdl", "Khsach Kandal", 11.6677, 105.08, 0],
-    ["07080401007", "3", "សាលាបឋមសិក្សា ហ៊ុន សែន១មករា", "Hun Sen 1 Makara Primary School", "P", "kpt", "Kampot", 10.612, 104.1719, 0],
-    ["12061203002", "5", "សាលាបឋមសិក្សា តេជោហ៊ុនសែនច្រាំងចម្រេះ", "Techo Hun Sen Chraing Chamres Primary School", "P", "pnh", "Russey Keo", 11.6339, 104.8975, 0],
-    ["12080309903", "4", "វិទ្យាល័យ ហ៊ុនសែនបូរី១០០ខ្នង", "Hun Sen Borey 100 Khnang High School", "H", "pnh", "Sen Sok", 11.5629, 104.8679, 0],
-    ["12031002007", "5", "សាលាបឋមសិក្សា កូលាបទី១", "Kolap 1 Primary School", "P", "pnh", "Daun Penh", 11.5858, 104.919, 1],
-    ["08110202002", "2", "សាលាបឋមសិក្សា ហ៊ុន សែន ព្រែកឬស្សី", "Samdech Hun Sen Prek Russey Primary School", "P", "kdl", "Takhmao", 11.469, 104.936, 0],
-    ["02060806038", "5", "សាលាបឋមសិក្សា ស្ទឹងចក", "Stung Chak Primary School", "P", "btb", "Maung Russey", 12.8537, 103.3902, 0],
-    ["08031401038", "8", "សាលាបឋមសិក្សា សាកាម៉ូតុព្រៃបាំង", "Prey Baing Primary School", "P", "kdl", "Khsach Kandal", 11.6732, 105.1125, 0],
-    ["17101002034", "6", "សាលាបឋមសិក្សា ភូមិថ្នល់", "Phoum Thnal Primary School", "P", "srp", "Siemreap", 13.3869, 103.8175, 1],
-    ["12020710020", "3", "សាលាបឋមសិក្សា ត្រពាំងសាលា + អនុវិទ្យាល័យ ត្រពាំងសាលា", "Trapaing Sala Primary School + Trapaing Sala Secondary School", "PS", "pnh", "Dangkor", 11.4953, 104.8359, 0],
-    ["12120504012", "5", "សាលាបឋមសិក្សា ព្រែកព្នៅ", "Prek Phnov Primary School", "P", "pnh", "Prek Pnov", 11.6585, 104.8638, 0],
-    ["12110501008", "1", "សាលាបឋមសិក្សា ច្បារអំពៅ១", "Chbar Ampeuv 1 Primary School", "P", "pnh", "Chbar Ampov", 11.5318, 104.9374, 0],
-    ["12120601014", "5", "សាលាបឋមសិក្សា វត្តគ្រួស", "Wat Kruos Primary School", "P", "pnh", "Prek Pneuv", 11.7024, 104.8391, 0],
-    ["08110401902", "2", "វិទ្យាល័យ ហ៊ុន សែន សេរីភាព", "Hun Sen Serei Pheap High School", "H", "kdl", "Takhmao", 11.4814, 104.9465, 0],
-    ["17070102039", "6", "សាលាបឋមសិក្សា សសរស្ដម្ភ", "Sasarsdam Primary School", "P", "srp", "Puok", 13.5027, 103.6128, 0],
-    ["05020311009", "4", "សាលាបឋមសិក្សា រកាធំ", "Roka Thom Primary School", "P", "ksp", "Chbar Morn", 11.4677, 104.5326, 1],
-    ["15040102902", "55", "វិទ្យាល័យ ហ៊ុន សែន បាក់ចិញ្ចៀន", "Hun Sen Bak Chenhchean High School", "H", "pst", "Phnom Kravanh", 12.4594, 103.785, 0],
-    ["14130304902", "11", "វិទ្យាល័យ ហ៊ុនសែន កំពង់លាវ", "Hun Sen Kampong Leav High School", "H", "pvg", "Prey Veng", 11.4971, 105.3392, 0],
-    ["15030311902", "5", "វិទ្យាល័យ ហ៊ុនសែន ១០មករាបឹងកន្ទួត", "Hun Sen 10 Makara Bengkhon Thuot High School", "H", "pst", "Krakor", 12.5277, 104.0807, 0],
-    ["12090520901", "4", "វិទ្យាល័យ ចំណេះទូទៅនិងបច្ចេកទេសហ៊ុនសែនជម្ពូវ័ន", "Hun Sen Chumpou Voan High School", "H", "pnh", "Po Senchey", 11.533, 104.8206, 1],
-    ["21090707902", "3", "វិទ្យាល័យ សុខអាន១ឧសភា", "1 Ousaphea High School", "H", "tko", "Tramkak", 11.0284, 104.675, 0],
-    ["24020411058", "58", "សាលាបឋមសិក្សា តាមន្តសែនជ័យ", "Ta Mun Sen Chey Primary School", "P", "omc", "Banteay Ampil", 14.327, 103.2664, 0],
-    ["14070501901", "11", "វិទ្យាល័យ ហ៊ុន សែន ពាមរក៍", "Hun Sen Peam Ro High School", "H", "pvg", "Peam Ror", 11.3092, 105.2813, 0],
-    ["01080706027", "56", "សាលាបឋមសិក្សា ទ្រាស + អនុវិទ្យាល័យ ហ៊ុនសែនទ្រាស", "Treas Primary School + Hun Sen Treas Secondary School", "PS", "bmc", "Svay Chek", 13.8518, 102.9966, 0],
-    ["05051017904", "44", "វិទ្យាល័យ វាលពង់", "Veal Pong High School", "H", "ksp", "Oudong Mea Chey", 11.7764, 104.6605, 0],
-    ["08110403901", "21", "វិទ្យាល័យ ហ៊ុន សែន តាខ្មៅ", "Hun Sen Takhmao High School", "H", "kdl", "Takhmao", 11.4668, 104.9527, 0],
-    ["08100802901", "21", "វិទ្យាល័យ ហ៊ុន សែន ស្អាង", "Hun Sen Sa-ang High School", "H", "kdl", "Sa-ang", 11.3578, 105.0077, 0],
-    ["21040202901", "2", "វិទ្យាល័យ សុខ អាន ទន្លាប់", "SOK AN Tunloap High School", "H", "tko", "Kirivong", 10.6418, 104.8766, 1],
-    ["15010505902", "5", "វិទ្យាល័យ អូរតាប៉ោង", "O Ta Pong High School", "H", "pst", "Bakan", 12.6575, 103.6771, 0],
-    ["14090701901", "1", "វិទ្យាល័យ ហ៊ុន សែន តាគោក", "Hun Sen Ta Kauk High School", "H", "pvg", "Preah Sdech", 11.1839, 105.3888, 0],
-    ["20060702902", "1", "វិទ្យាល័យ ហ៊ុន សែន ចេក", "Hun Sen Chek High School", "H", "svr", "Svay Rieng", 11.0954, 105.779, 0],
-    ["24020202014", "56", "សាលាបឋមសិក្សា ទទឹងថ្ងៃ", "Toteung Thgnai Primary School", "P", "omc", "Banteay Ampil", 14.1374, 103.3297, 0],
-    ["01050202004", "5", "សាលាបឋមសិក្សា វាំងមួង", "Vaing Muong Primary School", "P", "bmc", "O Chreuv", 13.6077, 102.7757, 0],
-    ["24020115026", "56", "សាលាបឋមសិក្សា គោកឪឡោក + អនុវិទ្យាល័យ គោកឪឡោក", "Kauk Euvloak Primary School + Kauk Euvloak Secondary School", "PS", "omc", "Banteay Ampil", 14.1326, 103.1583, 0],
-    ["01100107006", "5", "សាលាបឋមសិក្សា ស្រះត្រាច", "Sras Trach Primary School", "P", "bmc", "Poipet", 13.6145, 102.7481, 0],
-    ["01100106005", "5", "សាលាបឋមសិក្សា និមិត្ត២", "Nimith 2 Primary School", "P", "bmc", "Poipet", 13.6114, 102.7609, 0],
-    ["01060401017", "56", "សាលាបឋមសិក្សា ម្កាក់", "Makak Primary School", "P", "bmc", "Serei Sophoan", 13.6683, 102.9597, 0],
-    ["12090520005", "4", "សាលាបឋមសិក្សា ជម្ពូវ័ន", "Chumpou Voan Primary School", "P", "pnh", "Po Senchey", 11.5324, 104.817, 1],
-    ["05071502043", "4", "សាលាបឋមសិក្សា វល្លិស", "Vor Sar Primary School", "P", "ksp", "Samrong Torng", 11.4754, 104.5807, 0],
-    ["08121002903", "21", "វិទ្យាល័យ ហ៊ុន សែនព្រែកស្ដី", "Prek Sdei High School", "H", "kdl", "Sampeuv Poun", 11.0987, 105.0564, 0],
-    ["06030902025", "6", "សាលាបឋមសិក្សា អនុវត្ត ហ៊ុន សែន អាចារ្យលាក់", "Aknouwat Hun Sen Achar Leak Primary School", "P", "kth", "Stung Sen", 12.7299, 104.8918, 1],
-    ["08041111024", "21", "សាលាបឋមសិក្សា វេឡុវ័ន", "Velovoan Primary School", "P", "kdl", "Koh Thom", 11.1125, 105.0565, 0],
-    ["08041108901", "21", "វិទ្យាល័យ ហ៊ុន សែន កោះធំ", "Hun Sen Koh Thom High School", "H", "kdl", "Koh Thom", 11.1291, 105.0568, 0],
-    ["05071501042", "4", "សាលាបឋមសិក្សា ចំបក់", "Chambak Primary School", "P", "ksp", "Samrong Torng", 11.4754, 104.5613, 0],
-    ["09040101001", "48", "សាលាបឋមសិក្សា ទីរួមខេត្ត", "Tiruom Khet Primary School", "P", "kkg", "Khemrak Phoumin", 11.616, 102.9803, 0],
-    ["03010901027", "6", "សាលាបឋមសិក្សា ភ្នំដិល", "Phnom Del Primary School", "P", "kcm", "Batheay", 11.8857, 104.9348, 1],
-    ["01060505020", "6", "សាលាបឋមសិក្សា អូរអំបិល", "O Ambel Primary School", "P", "bmc", "Serei Sophoan", 13.5867, 102.9548, 1],
-    ["01100110007", "5", "សាលាបឋមសិក្សា និមិត្តថ្មី + វិទ្យាល័យ និមិត្ដ", "Nimith Thmey Primary School + Nimith High School", "PH", "bmc", "Poipet", 13.6224, 102.7054, 0],
-    ["08070403709", "6", "អនុវិទ្យាល័យ វត្តចាស់", "Wat Chas Secondary School", "S", "kdl", "Muk Kampoul", 11.8204, 104.9765, 0],
-    ["02010605023", "57", "សាលាបឋមសិក្សា សម្តេចឳ សម្តេចម៉ែ ភ្នំសំពៅ + អនុវិទ្យាល័យ សម្តេចឪសម្តេចម៉ែភ្នំសំពៅ", "Samdech Euv-Me Phnom Sampeuv Primary School + Samdech Euv Samdech Me Phnom Sampov Secondary School", "PS", "btb", "Banan", 13.0294, 103.1016, 0],
-    ["08110802904", "21A", "វិទ្យាល័យ សិត្បូ", "Setbo High School", "H", "kdl", "Takhmao", 11.4468, 105.0375, 0],
-    ["05020312010", "4", "សាលាបឋមសិក្សា សន្តិភាព", "Santepheap Primary School", "P", "ksp", "Chbar Morn", 11.4699, 104.5386, 0],
-    ["08041101902", "21", "វិទ្យាល័យ ប៊ុន រ់ានី ហ៊ុន សែន ព្រែកតាដួង", "Bun Rany Hun Sen Prek Ta Duong High School", "H", "kdl", "Koh Thom", 11.1714, 105.0599, 0],
-    ["08020401902", "21B", "វិទ្យាល័យ ហ៊ុន សែន សិរីដីដុះ", "Hun Sen Serei Dei Dos High School", "H", "kdl", "Kean Svay", 11.4453, 105.0575, 0],
-    ["25120617029", "7", "សាលាបឋមសិក្សា អំពុក", "Ampuk Primary School", "P", "tbk", "Ponhea Krek", 11.787, 105.9815, 0],
-    ["25120618705", "7", "អនុវិទ្យាល័យ ជីពាំង", "Chipeang Secondary School", "S", "tbk", "Ponhea Krek", 11.7851, 106.0054, 0],
-    ["12141912051", "4", "សាលាបឋមសិក្សា កន្ទោក", "Kantauk Primary School", "P", "pnh", "Kambol", 11.523, 104.7872, 0],
-    ["05020110003", "4", "សាលាបឋមសិក្សា សំបួរ + អនុវិទ្យាល័យ ឆាយឆុប", "Sambour Primary School + Chhay Chhob Secondary School", "PS", "ksp", "Chbar Morn", 11.4592, 104.5075, 1],
-    ["20070908024", "1", "សាលាបឋមសិក្សា សាមគ្គីរង្សី", "Samaki Raingsei Primary School", "P", "svr", "Svay Teap", 11.0538, 105.8863, 0],
-    ["24040406008", "56", "សាលាបឋមសិក្សា ដូនកែនភ្នៀត", "Don Ken Phneat Primary School", "P", "omc", "Samrong", 14.1703, 103.5053, 0],
-    ["08041101009", "21", "សាលាបឋមសិក្សា ហ៊ុន សែន ព្រែកតាដួង", "Hun Sen Prek Ta Duong Primary School", "P", "kdl", "Koh Thom", 11.172, 105.0599, 0],
-    ["03150504006", "71C", "សាលាបឋមសិក្សា មេសរជ្រៃ", "Mesor Chrey Primary School", "P", "kcm", "Stung Trang", 12.2995, 105.4196, 0],
-    ["06010212009", "6", "សាលាបឋមសិក្សា ត្រពាំងស្វាយ", "Trapaing Svay Primary School", "P", "kth", "Baray", 12.4862, 105.121, 0],
-    ["12101005006", "6", "សាលាបឋមសិក្សា វត្តមង្គលសិរីគៀនឃ្លាំង", "Kean Khlaing Primary School", "P", "pnh", "Chroy Changvar", 11.6017, 104.9306, 0],
-    ["08070903706", "6", "អនុវិទ្យាល័យ ប្ញស្សីជ្រោយ", "Russey Chroy Secondary School", "S", "kdl", "Muk Kampoul", 11.7851, 105.0049, 0],
-    ["12100803015", "6", "សាលាបឋមសិក្សា អ្នកឩកញ៉ាមហាភក្តីហ៊ុន នាងបាក់ខែង", "Hun Neang Bak Kheng Primary School", "P", "pnh", "Chroy Changvar", 11.6709, 104.915, 0],
-    ["03010102001", "6", "សាលាបឋមសិក្សា បាធាយ", "Batheay Primary School", "P", "kcm", "Batheay", 11.9912, 104.9428, 0],
-    ["08091001030", "5", "សាលាបឋមសិក្សា ពោធិ័មង្គល", "Po Mongkol Primary School", "P", "kdl", "Ponhea Leu", 11.7203, 104.8362, 0],
-    ["20080201005", "1", "សាលាបឋមសិក្សា ហ៊ុន សែនបាវិត", "Hun Sen Bavet Primary School", "P", "svr", "Bavet", 11.0612, 106.1252, 0],
-    ["08091408047", "5", "សាលាបឋមសិក្សា ហ៊ុន សែន ចេតិយថ្មី", "Hun Sen Chedei Tmey Primary School", "P", "kdl", "Ponhea Leu", 11.8279, 104.7779, 0],
-    ["18010101001", "4", "សាលាបឋមសិក្សា ចំការកៅស៊ូ", "Chamkar Caosou Primary School", "P", "shv", "Preah Sihanouk", 10.6247, 103.5569, 0],
-    ["08091003012", "5", "សាលាបឋមសិក្សា ព្រែកតាទែន", "Prek Taten Primary School", "P", "kdl", "Ponhea Leu", 11.7382, 104.8292, 0],
-    ["08090702009", "5", "សាលាបឋមសិក្សា ខាវ៉ាហ្គឹជិម៉ាសាហ៊ីរ៉ូ", "Kava Guichima Saro Primary School", "P", "kdl", "Ponhea Leu", 11.7755, 104.8245, 0],
-    ["08070306009", "6", "សាលាបឋមសិក្សា កោះរកា", "Koh Roka Primary School", "P", "kdl", "Muk Kampoul", 11.7616, 105.0025, 0],
-    ["14081003051", "8", "សាលាបឋមសិក្សា វៃវេទ + អនុវិទ្យាល័យ រាប", "Vey Vet Primary School + Reap Secondary School", "PS", "pvg", "Pearaing", 11.6628, 105.1913, 1],
-    ["12120501013", "5", "សាលាបឋមសិក្សា ភូមិឌួង", "Phoum Duong Primary School", "P", "pnh", "Prek Pnov", 11.6751, 104.853, 0],
-    ["08110703014", "21A", "សាលាបឋមសិក្សា ហ៊ុនសែន ស្វាយរលំ + អនុវិទ្យាល័យ ស្វាយរលំ", "Hun Sen Svay Rolum Primary School + Svay Rolum Secondary School", "PS", "kdl", "Takhmao", 11.4557, 104.9898, 0],
-    ["12111203029", "1", "សាលាបឋមសិក្សា វាលស្បូវ", "Veal Sbov Primary School", "P", "pnh", "Chbar Ampov", 11.5344, 104.9763, 0],
-    ["08090703027", "5", "សាលាបឋមសិក្សា ពាមសត្ថា", "peam satha Primary School", "P", "kdl", "Ponhea Leu", 11.7639, 104.8264, 0],
-    ["03060102002", "7", "សាលាបឋមសិក្សា អង្គរ", "Angkor Primary School", "P", "kcm", "Kampong Siem", 12.0012, 105.4432, 0],
-    ["24020403901", "56", "វិទ្យាល័យ បន្ទាយអំពិល", "Banteay Ampil High School", "H", "omc", "Banteay Ampil", 14.1615, 103.2825, 0],
-    ["03020301008", "71C", "សាលាបឋមសិក្សា ស្ពឺ (ក)", "Speu A Primary School", "P", "kcm", "Chamkar Leu", 12.3276, 105.3327, 1],
-    ["24030204004", "68", "សាលាបឋមសិក្សា ហ៊ុនសែនព្រៃធំ", "Hun Sen Prey Thom Primary School", "P", "omc", "Chong Kal", 13.9405, 103.5675, 0],
-    ["01080302709", "56", "អនុវិទ្យាល័យ កកោះ", "Kakoh Secondary School", "S", "bmc", "Svay Chek", 13.7436, 102.9624, 0],
-    ["15060201003", "10", "សាលាបឋមសិក្សា ហ៊ុនសែនប្រម៉ោយ", "Pramoy Primary School", "P", "pst", "Veal Veng", 12.3041, 103.1018, 0],
-    ["01080305031", "56", "សាលាបឋមសិក្សា ខ្លែងពណ៌", "Khleng Por Primary School", "P", "bmc", "Svay Chek", 13.7124, 102.9611, 0],
-    ["20080509012", "1", "សាលាបឋមសិក្សា ជីភូ", "Chi Phou Primary School", "P", "svr", "Bavet", 11.0382, 106.0077, 0],
-    ["08121205025", "21", "សាលាបឋមសិក្សា កំពង់ថ្កុល", "Kampong Thkol Primary School", "P", "kdl", "Sampeuv Poun", 10.9924, 105.0555, 0],
-    ["13080201902", "62", "វិទ្យាល័យ ហ៊ុន សែន ហ្មសែត", "Hun Sen Morset High School", "H", "pvh", "Preah Vihear", 13.7415, 104.9781, 0],
-    ["08070405702", "6", "អនុវិទ្យាល័យ ព្រែកដំបង", "Samdech Krom Preah Prek Dam Secondary School", "S", "kdl", "Muk Kampoul", 11.7936, 104.984, 0],
-    ["16050107006", "76", "សាលាបឋមសិក្សា ជយ័ឧត្តម", "Chey Oudom Primary School", "P", "rtk", "Lumphat", 13.4892, 106.981, 0],
-    ["08020401042", "21B", "សាលាបឋមសិក្សា ហេងសំរិន សិរីដីដុះ", "Heng Samrin Serey Dey Dos Primary School", "P", "kdl", "Kean Svay", 11.4361, 105.0613, 0],
-    ["08110901020", "21A", "សាលាបឋមសិក្សា វឌ្ឍនៈឈូងលាភ + សាលាបឋមសិក្សា កោះរំដួល + វិទ្យាល័យ វឌ្ឍនៈឈូងលាភ", "Vathanak Chhoung Leap Primary School + Kosh Romdoul Primary School + Vattanac Chhoungleap High School", "PH", "kdl", "Takhmao", 11.4017, 105.0076, 1],
-    ["17140309020", "67", "សាលាបឋមសិក្សា ខ្នារផ្ទោល", "Khnar Phtaul Primary School", "P", "srp", "Varin", 13.7598, 104.0371, 0],
-    ["03060905019", "7", "សាលាបឋមសិក្សា អង្គួញដី", "Angkuonh Dei Primary School", "P", "kcm", "Kampong Siem", 12.0427, 105.3908, 0],
-    ["03020507031", "71C", "សាលាបឋមសិក្សា ស្ពឺ", "Speu Primary School", "P", "kcm", "Chamkar Leu", 12.3276, 105.3327, 1],
-    ["24020419060", "58", "សាលាបឋមសិក្សា ហនុមាន", "Hanuman Primary School", "P", "omc", "Banteay Ampil", 14.34, 103.3161, 0],
-    ["08041104022", "21", "សាលាបឋមសិក្សា ហ៊ុនសែនកំពង់សំបួរ", "Hun Sen Kompong Sambour Primary School", "P", "kdl", "Koh Thom", 11.1535, 105.0621, 0],
-    ["08020802025", "1", "សាលាបឋមសិក្សា រស្មីសាមគ្គីភូមិធំ", "Rasmey Samaki Phoum Thom Primary School", "P", "kdl", "Kean Svay", 11.5111, 105.0375, 0],
-    ["05050703024", "44", "សាលាបឋមសិក្សា ព្រះស្រែ", "Preah Sre Primary School", "P", "ksp", "Oudong Mea Chey", 11.8072, 104.7267, 0],
-    ["25160602022", "7", "សាលាបឋមសិក្សា អង្គនារាម", "Ang Naram Primary School", "P", "tbk", "Tbaung Khmum", 11.9424, 105.5478, 0],
-    ["02060208016", "5", "សាលាបឋមសិក្សា គារ", "Kear Primary School", "P", "btb", "Maung Russey", 12.772, 103.4507, 1],
-    ["12110802901", "1", "វិទ្យាល័យ សម្ដេច ហ៊ុន សែន ប៊ុន រ៉ានី ច្បារអំពៅ", "Samdech Hun Sen Bun Rany Chbar Ampeuv High School", "H", "pnh", "Chbar Ampeuv", 11.5311, 104.9479, 1],
-    ["08121009019", "21", "សាលាបឋមសិក្សា ពោធិរាម្មា", "Po Reamea Primary School", "P", "kdl", "Sampeuv Poun", 11.0462, 105.064, 0],
-    ["08101506040", "21B", "សាលាបឋមសិក្សា ហ៊ុន សែន ស្លាកេតុ + វិទ្យាល័យ សម្ដេចតេជោ ហ៊ុន សែន ត្រើយស្លា", "Hun Sen Slaket Primary School + Samdech Techo Hun Sen Treuy Sla High School", "PH", "kdl", "Sa-ang", 11.3317, 105.0542, 1],
-    ["09050107008", "48", "សាលាបឋមសិក្សា ហ៊ុន សែន ចាំយាម + វិទ្យាល័យ ហ៊ុន សែន ចាំយាម", "Hun Sen Cham Yeam Primary School + Cham Yeam High School", "PH", "kkg", "Mondul Seima", 11.6436, 102.9236, 0],
-    ["08120108001", "21B", "សាលាបឋមសិក្សា សំរោងអណ្ដែត", "Samrong Andet Primary School", "P", "kdl", "Sampeuv Poun", 10.9851, 105.0666, 0],
-    ["08101402035", "21B", "សាលាបឋមសិក្សា តាលុន + អនុវិទ្យាល័យ តាលន់", "Ta Lun Primary School + Ta Lun Secondary School", "PS", "kdl", "Sa-ang", 11.2902, 105.0461, 0],
-    ["01060403018", "56", "សាលាបឋមសិក្សា តាម៉ា", "Ta Mar Primary School", "P", "bmc", "Serei Sophoan", 13.685, 102.9614, 0],
-    ["08110802017", "21A", "សាលាបឋមសិក្សា ហ៊ុនសែន សិត្បូ", "Hun Sen Setbo Primary School", "P", "kdl", "Takhmao", 11.4476, 105.037, 0],
-    ["08020103003", "1", "សាលាបឋមសិក្សា ពោធិព្រឹក្ស", "Po Preuk Primary School", "P", "kdl", "Kean Svay", 11.4574, 105.1593, 0],
-    ["08100805022", "21", "សាលាបឋមសិក្សា ហ៊ុន សែន ស្វាយតានី", "Hun Sen Svay Ta Ny Primary School", "P", "kdl", "Sa-ang", 11.3473, 105.0175, 0],
-    ["08020201047", "21B", "សាលាបឋមសិក្សា បឋមប្ញស្សីស្រុក + អនុវិទ្យាល័យ ឫស្សីស្រុក", "Russey Srok Primary School + Russey Srok Secondary School", "PS", "kdl", "Kean Svay", 11.4686, 105.03, 0],
-    ["08091315017", "51", "សាលាបឋមសិក្សា ដំណាកើព្រីង + អនុវិទ្យាល័យ ដំណាក់ព្រីង", "Damnak Pring Primary School + Damnak Pring Secondary School", "PS", "kdl", "Ponhea Leu", 11.764, 104.7382, 0],
-    ["08071104025", "6", "សាលាបឋមសិក្សា កំពង់ប្រាសាទ + អនុវិទ្យាល័យ កំពង់ប្រាសាទ", "Kampong Prasat Primary School + Kampong Brasat Secondary School", "PS", "kdl", "Muk Kampoul", 11.8571, 104.9619, 0],
-    ["24020322063", "58", "សាលាបឋមសិក្សា សែនមនោរម្យ 1 និង 2", "Senmonorom 1 + 2 Primary School", "P", "omc", "Banteay Ampil", 14.3381, 103.3689, 0],
-    ["08110801016", "21A", "សាលាបឋមសិក្សា ហ៊ុន សែន ព្រែកតាព្រីង", "Hun Sen Prek Ta Pring Primary School", "P", "kdl", "Takhmao", 11.4579, 105.0238, 0],
-    ["07061401029", "33", "សាលាបឋមសិក្សា ភូមិថ្កូវ", "Thkov Primary School", "P", "kpt", "Kampong Trach", 10.4319, 104.4498, 0],
-    ["12110902017", "1", "សាលាបឋមសិក្សា យកបាត្រ", "Yok Bat Primary School", "P", "pnh", "Chbar Ampov", 11.5214, 105.0226, 0],
-    ["08101508039", "21B", "សាលាបឋមសិក្សា ហ៊ុនសែន ប៊ុនរ៉ានី កេតុឧត្ដម", "Hun Sen Bun Rany Ket Oudom Primary School", "P", "kdl", "Sa-ang", 11.319, 105.0623, 0],
-    ["12100804016", "6", "សាលាបឋមសិក្សា ខ្ទរ", "Khtor Primary School", "P", "pnh", "Chroy Changvar", 11.6431, 104.9175, 0],
-    ["08110702013", "21A", "សាលាបឋមសិក្សា តាម៉ាកុរស្មីសាមគ្គី", "Rasmey Samaki Primary School", "P", "kdl", "Takhmao", 11.4591, 104.9807, 0],
-    ["01070604032", "56", "សាលាបឋមសិក្សា ហ៊ុនសែនឯកភាព", "Samdech Hun Sen Ekapheap Primary School", "P", "bmc", "Thmar Puok", 13.9312, 103.0482, 1],
-    ["05070618015", "41", "សាលាបឋមសិក្សា អង្គមេត្រី", "Ang Metrei Primary School", "P", "ksp", "Samrong Torng", 11.427, 104.654, 1],
-    ["24040311021", "68", "សាលាបឋមសិក្សា ចំប៉ាសុខ", "Champa Sok Primary School", "P", "omc", "Samrong", 14.2777, 103.6039, 0],
-    ["08100708903", "21", "វិទ្យាល័យ សម្តេចតេជោ ហ៊ុន សែន ព្រែកអំបិល", "Samdech Techo Hun Sen Prek Ambel High School", "H", "kdl", "Sa-ang", 11.2409, 105.0246, 0],
-    ["01070512047", "58", "សាលាបឋមសិក្សា ថ្មរមៀល", "Thmar Romeal Primary School", "P", "bmc", "Thmar Puok", 14.1977, 102.9937, 0],
-    ["24040303003", "68", "សាលាបឋមសិក្សា ថ្នល់បត់", "Thnal Bat Primary School", "P", "omc", "Samrong", 14.2354, 103.5647, 0],
-    ["17120103001", "68", "សាលាបឋមសិក្សា ត្រុំ", "Trom Primary School", "P", "srp", "Srey Snam", 13.8592, 103.5234, 0],
-    ["02070102901", "57", "វិទ្យាល័យ ស្តៅសន្តិភាព", "Sdao Santepheap High School", "H", "btb", "Ratanak Mondul", 12.904, 102.9835, 0],
-    ["24040308015", "68", "សាលាបឋមសិក្សា គីរីវ័ន្ត", "Kiri Voan Primary School", "P", "omc", "Samrong", 14.2993, 103.6233, 0],
-    ["13030602902", "62", "វិទ្យាល័យ ស្រអែម", "Sra-em High School", "H", "pvh", "Choam Ksan", 14.239, 104.7434, 0],
-    ["01080504703", "56", "អនុវិទ្យាល័យ ហ៊ុនសែន តាបែន", "Hun Sen Ta Ben Secondary School", "S", "bmc", "Svay Chek", 13.7622, 102.959, 0],
-    ["01060204011", "56", "សាលាបឋមសិក្សា ពង្រ", "Pongror Primary School", "P", "bmc", "Serei Sophoan", 13.6212, 102.9629, 0],
-    ["02010709030", "57", "សាលាបឋមសិក្សា រំជៃ", "Rumchey Primary School", "P", "btb", "Banan", 12.9319, 103.0143, 0],
-    ["08080813012", "41", "សាលាបឋមសិក្សា ព្រៃទទឺង", "Prey Totung Primary School", "P", "kdl", "Ang Snuol", 11.4787, 104.6621, 0],
-    ["14130403022", "11", "សាលាបឋមសិក្សា តាកោ", "Ta Koa Primary School", "P", "pvg", "Prey Veng", 11.5233, 105.3604, 0],
-    ["08100702015", "21", "សាលាបឋមសិក្សា ព្រែកអំបិល", "Prek Ambel Primary School", "P", "kdl", "Sa-ang", 11.2397, 105.0252, 0],
-    ["01070215028", "58", "សាលាបឋមសិក្សា សាមគ្គីភ្នំឆ័ត្រ", "Samaki Phnom Chhat Primary School", "P", "bmc", "Thmar Puok", 13.9525, 102.8307, 0],
-    ["08101201030", "21B", "សាលាបឋមសិក្សា ហ៊ុន សែន ឫស្សីជ្រោយ", "Hun Sen Russey Chroy Primary School", "P", "kdl", "Sa-ang", 11.4094, 105.036, 0],
-    ["24020117028", "56", "សាលាបឋមសិក្សា ត្បែង", "Tbeng Primary School", "P", "omc", "Banteay Ampil", 14.1064, 103.149, 0],
-    ["08101605043", "21", "សាលាបឋមសិក្សា ហ៊ុន សែន មង្គលវ័ន្ត", "Hun Sen Mongkol Voan Primary School", "P", "kdl", "Sa-ang", 11.3056, 105.0349, 0],
-    ["08100801021", "21", "សាលាបឋមសិក្សា ហ៊ុន សែន ព្រែកគយ", "Hun Sen Prek Koy Primary School", "P", "kdl", "Sa-ang", 11.3654, 105.0046, 0],
-    ["08100103701", "21B", "អនុវិទ្យាល័យ ខ្ពប", "Khporb Secondary School", "S", "kdl", "Sa-ang", 11.258, 105.0348, 0],
-    ["21070201004", "3", "សាលាបឋមសិក្សា អង្គគោល", "Angkaul Primary School", "P", "tko", "Samrong", 11.0923, 104.6852, 1],
-    ["14070101002", "11", "សាលាបឋមសិក្សា ពន្លៃ", "Ponley Primary School", "P", "pvg", "Peam Ror", 11.359, 105.3218, 0],
-    ["14070602017", "11", "សាលាបឋមសិក្សា ប៊ុនរ៉ានីហ៊ុនសែនឧត្តមសមាគម", "Bun Rany Hun Sen Oudom Sakmakum Primary School", "P", "pvg", "Peam Ror", 11.2667, 105.2846, 0],
-    ["24040404902", "68", "វិទ្យាល័យ តេជោសែន សំរោង", "Decho Sen Samrong High School", "H", "omc", "Samrong", 14.1887, 103.5214, 0],
-    ["08121201034", "21", "សាលាបឋមសិក្សា ក្បាលកោះ", "Kbal Koh Primary School", "P", "kdl", "Sampeuv Poun", 11.0309, 105.0594, 0],
-    ["08101207031", "21B", "សាលាបឋមសិក្សា ហ៊ុន សែន បារ៉ែនលើ", "Hun Sen Baren Leu Primary School", "P", "kdl", "Sa-ang", 11.3803, 105.007, 0],
-    ["08091303044", "51", "សាលាបឋមសិក្សា ប៊ូយ៉ុងស្ពានទំលាប់", "Booyoung Spean Tom Lorb Primary School", "P", "kdl", "Ponhea Leu", 11.6997, 104.7102, 0],
-    ["08020402007", "21B", "សាលាបឋមសិក្សា កំពង់ស្វាយ", "Kampong Svay Primary School", "P", "kdl", "Kean Svay", 11.424, 105.0544, 0],
-    ["08100301008", "21", "សាលាបឋមសិក្សា ហ៊ុន សែន ចុងកោះ", "Hun Sen Chong Koh Primary School", "P", "kdl", "Sa-ang", 11.2916, 105.0362, 0],
-    ["08100703016", "21", "សាលាបឋមសិក្សា សំប៉ានលើ", "Sampan Leu Primary School", "P", "kdl", "Sa-ang", 11.2203, 105.0324, 0],
-    ["08020203010", "21B", "សាលាបឋមសិក្សា ព្រែកស្វាយ", "Prek Svay Primary School", "P", "kdl", "Kean Svay", 11.4502, 105.0535, 0],
-    ["08101204053", "21B", "សាលាបឋមសិក្សា ព្រែកតាសៅ", "Prek Ta Sao Primary School", "P", "kdl", "Sa-ang", 11.3965, 105.0177, 0],
-    ["08120203003", "21B", "សាលាបឋមសិក្សា ជ្រោយតាកែវ", "Chroy Takeo Primary School", "P", "kdl", "Sampeuv Poun", 11.0987, 105.0657, 0],
-    ["08120208004", "21B", "សាលាបឋមសិក្សា ដើមពោធិ៍", "Deum Po Primary School", "P", "kdl", "Sampeuv Poun", 11.0704, 105.0749, 0],
-    ["08121002020", "21", "សាលាបឋមសិក្សា ព្រែកស្ដី", "Prek Sdei Primary School", "P", "kdl", "Sampeuv Poun", 11.0978, 105.0564, 0],
-    ["01080805901", "56", "វិទ្យាល័យ ស្វាយចេក", "Svay Chek High School", "H", "bmc", "Svay Chek", 13.7985, 102.963, 1],
-    ["05070801020", "51", "សាលាបឋមសិក្សា អង្គតាឡឹក", "Ang Ta Leuk Primary School", "P", "ksp", "Samrong Torng", 11.5457, 104.6753, 1],
-    ["24020403029", "56", "សាលាបឋមសិក្សា គោកមន", "Kauk Morn Primary School", "P", "omc", "Banteay Ampil", 14.1625, 103.2938, 0],
-    ["24040409007", "68", "សាលាបឋមសិក្សា អភិវឌ្ឍន៍", "Akphewat Primary School", "P", "omc", "Samrong", 14.2134, 103.5387, 0],
-    ["17140306902", "67", "វិទ្យាល័យ ស្រែណូយ", "Sre Noy High School", "H", "srp", "Varin", 13.8054, 104.0352, 0],
-    ["15010712038", "55", "សាលាបឋមសិក្សា ឃ្លាំងមឿង", "Khlaing Moeung Primary School", "P", "pst", "Bakan", 12.5511, 103.8728, 1],
-    ["24040407010", "68", "សាលាបឋមសិក្សា គោកគ", "Kouk Kor Primary School", "P", "omc", "Samrong", 14.1856, 103.5206, 0],
-    ["08110905023", "21", "សាលាបឋមសិក្សា អ៊ីរ៉ូហា", "Iroha Primary School", "P", "kdl", "Takhmao", 11.4199, 104.9843, 0],
-    ["25160806027", "11", "សាលាបឋមសិក្សា ស្លាបក្តោង", "Slab Kdoang Primary School", "P", "tbk", "Tbaung Khmum", 11.9162, 105.5705, 1],
-    ["17120403008", "68", "សាលាបឋមសិក្សា ខ្វែក", "Khvek Primary School", "P", "srp", "Srey Snam", 13.7905, 103.5298, 1],
-    ["08120203708", "21B", "អនុវិទ្យាល័យ ជ្រោយតាកែវ", "Chroy Takeo Secondary School", "S", "kdl", "Sampeuv Poun", 11.0985, 105.0657, 0],
-    ["05050708025", "51", "សាលាបឋមសិក្សា ក្បាលអូរ", "Kbal O Primary School", "P", "ksp", "Oudong Mea Chey", 11.7692, 104.7399, 1],
-    ["14070501016", "11", "សាលាបឋមសិក្សា ពាមរក៍", "Peam Ror Primary School", "P", "pvg", "Peam Ror", 11.3202, 105.2819, 0],
-  ],
-};
+// Empty on purpose. The list of school grounds waits in the folder "waiting" until its source is accepted for Waze
+const ROAD_CHECK_SCHOOLS = { provinces: {}, rows: [] };
 /* SCHOOLS END */
 
 /* PHNOM PENH START */
-// Five Phnom Penh schools to check in detail, one direction of the road at a time.
-//
-// From "Satellite report, 9 schools in the Map Help list", 26 December 2026 (page
-// numbers are its pages). Its authors did not visit the schools, so nothing here is
-// a checked fact. Each claim says what kind it is:
-//   says   a published source says it
-//   photo  the report saw it in a photo from the date given
-//   gap    unknown, unclear, or sources disagree
-// `near` is an approximate point that only helps to find the school. It was made with
-// OpenStreetMap data, © OpenStreetMap contributors (ODbL 1.0) and Overture Maps.
-// It is never a sign, a start or an end, and must not be copied into Waze.
-// A copy of tgcloud/lib/phnompenh.js in im4tta/wazekhbot. Change it there.
-
-const ROAD_CHECK_PHNOM_PENH = [
-  {
-    key: 'angre', km: 'សាលា ហ៊ុន សែន ចាក់អង្រែ', en: 'Hun Sen Chak Angre School', road: '2', source: true,
-    where: ['ផ្លូវជាតិលេខ 2, ចាក់អង្រែក្រោម, ខណ្ឌមានជ័យ, ភ្នំពេញ', 'National Road 2, Chak Angre Krom, Mean Chey, Phnom Penh'],
-    near: { lat: 11.5128, lon: 104.9359, page: 18 },
-    dirs: [['a', 'ទៅខាងជើង', 'Going north'], ['b', 'ទៅខាងត្បូង', 'Going south']],
-    claims: [
-      ['says', 19, 'ការងារធ្វើពី 7 កុម្ភៈ ដល់ 5 មីនា 2026 (Fresh News)។', 'Work was done from 7 February to 5 March 2026 (Fresh News).'],
-      ['photo', 20, 'រូបថត 6 មេសា 2026៖ ស្លាក 30 ម៉ោង 6:00-8:00, 11:00-13:00, 16:30-18:00 ថ្ងៃសិក្សា។', 'Photo, 6 April 2026: a 30 sign for 6:00-8:00, 11:00-13:00 and 16:30-18:00 on school days.'],
-      ['photo', 20, 'គំនូសឆ្លងកាត់ 2 និងលេខ 30 លើផ្លូវ។', 'Two crossings, and 30 painted on the road.'],
-      ['gap', 20, 'មិនដឹងកន្លែងចាប់ផ្ដើម និងបញ្ចប់ ឬថាទិសទាំងពីរមានស្លាកឬទេ។', 'Not known: where it starts and ends, and whether both directions have the sign.'],
-      ['gap', 18, 'កុំច្រឡំជាមួយសាលាបឋមសិក្សាចាក់អង្រែលើ ប្រហែល 1.2 គ.ម ខាងជើង។', 'Don’t confuse it with Chak Angre Leu Primary School, about 1.2 km north.'],
-    ],
-    links: [['Fresh News', 'https://m-english.freshnews.com.kh/localnews/69517-2026-04-06-07-05-52.html']],
-  },
-  {
-    key: 'thmey', km: 'សាលាបឋមសិក្សា ភ្នំពេញថ្មី', en: 'Phnom Penh Thmey Primary School', road: '1019', source: true,
-    where: ['ផ្លូវហាណូយ (1019), ខណ្ឌសែនសុខ, ភ្នំពេញ', 'Hanoi Road (1019), Sen Sok, Phnom Penh'],
-    near: { lat: 11.5761, lon: 104.8706, page: 21 },
-    dirs: [['a', 'ទៅខាងជើង', 'Going north'], ['b', 'ទៅខាងត្បូង', 'Going south']],
-    claims: [
-      ['says', 22, 'AKP ថ្ងៃ 18 ធ្នូ 2026៖ តំបន់មានគំនូស កន្លែងចត និងស្លាក ល្បឿនអតិបរមា 30។', 'AKP, 18 December 2026: the zone has markings, parking and signs, with a limit of 30.'],
-      ['photo', 23, 'រូបថត 18 ធ្នូ 2026៖ ស្លាក 30 ម៉ោង 6:00-8:00, 11:00-13:00, 16:30-18:00 ថ្ងៃសិក្សា។', 'Photo, 18 December 2026: a 30 sign for 6:00-8:00, 11:00-13:00 and 16:30-18:00 on school days.'],
-      ['photo', 23, 'គំនូសឆ្លងកាត់ក្រហម 2 និងកន្លែងដាក់សិស្ស។', 'Two red crossings and a place to drop off students.'],
-      ['gap', 23, 'មិនឃើញស្លាកបញ្ចប់ ហើយមិនដឹងចម្ងាយពីមាត់ទ្វារ។', 'No end sign was seen, and its distance from the gate isn’t known.'],
-      ['gap', 23, 'មិនដឹងថាផ្លូវ 1015 និងសាលា Hermann Gmeiner នៅក្នុងតំបន់ឬទេ។', 'Not known: whether Street 1015 and the Hermann Gmeiner school are in the zone.'],
-      ['gap', 22, 'គំនូរដេញថ្លៃខុសពីអ្វីដែលបានសាងសង់។ កុំប្រើចម្ងាយក្នុងគំនូរ។', 'The tender drawing differs from what was built. Don’t use its distances.'],
-    ],
-    links: [['AKP', 'https://akp.gov.kh/kh/post/detail/389985'], ['Sen Sok', 'https://www.facebook.com/sensokdistrict/posts/1521051060204352/']],
-  },
-  {
-    key: 'prekleap', km: 'វិទ្យាល័យ ព្រែកលៀប', en: 'Prek Leap High School', road: '6A', source: true,
-    where: ['ផ្លូវជាតិលេខ 6អា, ខណ្ឌជ្រោយចង្វារ, ភ្នំពេញ', 'National Road 6A, Chroy Changvar, Phnom Penh'],
-    near: { lat: 11.6303, lon: 104.9228, page: 24 },
-    dirs: [['a', 'ទៅខាងជើង', 'Going north'], ['b', 'ទៅខាងត្បូង', 'Going south']],
-    claims: [
-      ['says', 25, 'ក្រសួងសាធារណការថារួចរាល់។ របាយការណ៍អានបានតែចំណងជើង និងសេចក្ដីសង្ខេប។', 'The Ministry of Public Works says it is finished. The report could read only the title and summary.'],
-      ['photo', 26, 'រូបថត 20 ធ្នូ 2026៖ លេខ 30 លើផ្លូវ និងគំនូសឆ្លងកាត់ក្រហម។', 'Photo, 20 December 2026: 30 painted on the road, and a red crossing.'],
-      ['gap', 26, 'មិនឃើញស្លាក 30 ឬម៉ោង។ លេខលើផ្លូវមិនមែនជាស្លាកទេ។', 'No 30 sign and no hours were seen. Paint on the road isn’t a sign.'],
-      ['gap', 26, 'មិនដឹងថាតំបន់គ្របសាលាបឋមសិក្សាព្រែកលៀបដែលនៅជាប់គ្នាឬទេ។', 'Not known: whether the zone covers Prek Leap Primary School next door.'],
-    ],
-    links: [['MPWT', 'https://www.mpwt.gov.kh/kh/press/52622']],
-  },
-  {
-    key: 'viet', km: 'សាលាមិត្តភាពកម្ពុជា-វៀតណាម', en: 'Cambodia-Vietnam Friendship School', road: '217', source: true,
-    also: ['សម្ដេចតេជោ ហ៊ុន សែន ដង្កោ', 'Samdech Techo Hun Sen Dangkor'],
-    where: ['ផ្លូវចំការដូង (217), ខណ្ឌដង្កោ, ភ្នំពេញ', 'Chamkar Doung Road (217), Dangkor, Phnom Penh'],
-    near: { lat: 11.5102, lon: 104.8909, page: 15 },
-    dirs: [['a', 'ទៅខាងជើង', 'Going north'], ['b', 'ទៅខាងត្បូង', 'Going south']],
-    claims: [
-      ['says', 16, 'ការងារធ្វើពី 7 កុម្ភៈ ដល់ 5 មីនា 2026 រួមមានស្លាកល្បឿន (Fresh News)។', 'Work was done from 7 February to 5 March 2026, with speed signs (Fresh News).'],
-      ['photo', 17, 'រូបថត 6 មេសា 2026៖ គំនូសឆ្លងកាត់ 2 និងកោះឈប់ក្រហម។', 'Photo, 6 April 2026: two crossings and red waiting islands.'],
-      ['gap', 17, 'មិនឃើញស្លាក 30 ឬម៉ោង ទោះតារាងទំព័រ 3 សរសេរ 30។', 'No 30 sign and no hours were seen, although the table on page 3 says 30.'],
-      ['gap', 15, 'ក្លោងទ្វារអាចសរសេរឈ្មោះថ្មី។ សូមអានឈ្មោះនៅទីនោះ។', 'The gate may show a newer name. Read it there.'],
-      ['gap', 16, 'ការសាងសង់ឡើងវិញចាប់ផ្ដើម 5 តុលា 2026។ មាត់ទ្វារអាចផ្លាស់ទី។', 'Rebuilding began on 5 October 2026. The gate may move.'],
-    ],
-    links: [['Fresh News', 'https://m-english.freshnews.com.kh/localnews/69517-2026-04-06-07-05-52.html'], ['Viet Nam News', 'https://vietnamnews.vn/society/1765412']],
-  },
-  {
-    key: 'pochen', km: 'សាលា ហ៊ុន សែន ពោធិ៍ចិនតុង', en: 'Hun Sen Pochentong School', road: '', source: false,
-    where: ['មហាវិថីសហព័ន្ធរុស្ស៊ី, សង្កាត់កាកាបទី 1, ភ្នំពេញ', 'Russian Federation Boulevard, Kakab 1, Phnom Penh'],
-    near: { lat: 11.5631, lon: 104.8591, page: 30 },
-    dirs: [['a', 'ទៅខាងកើត', 'Going east'], ['b', 'ទៅខាងលិច', 'Going west']],
-    claims: [
-      ['gap', 31, 'រកមិនឃើញគម្រោង កាលបរិច្ឆេទ ឬល្បឿនទេ។ មានតែអ្នកកែក្នុងស្រុកម្នាក់ប្រាប់។', 'No project, date or speed was found. Only a local editor named it.'],
-      ['photo', 32, 'គំនូសឆ្លងកាត់ធម្មតាមួយ (4 មេសា 2026)។ វាមិនមែនជាភស្តុតាងនៃតំបន់សាលាទេ។', 'One ordinary crossing (4 April 2026). It isn’t proof of a school zone.'],
-      ['gap', 33, 'ជំហានទី 2 របស់រាជធានី (តុលា 2026 ដល់មេសា 2027) មានសាលា 4 ទៀត តែមិនទាន់មានឈ្មោះ។', 'The city’s phase 2 (October 2026 to April 2027) has 4 more schools, not named yet.'],
-    ],
-    links: [],
-  },
-];
+const ROAD_CHECK_PHNOM_PENH = [];
 /* PHNOM PENH END */
 
 /* ------------------------------------------------------------------ */
@@ -1367,11 +1022,11 @@ const ROAD_CHECK_TEXT = {
     scSheet: 'ចម្លងចម្លើយសម្រាប់ Excel', scSheetHint: 'បិទភ្ជាប់ក្នុងជួរឈរ 3 ចុងក្រោយនៃសន្លឹក «All schools» ចាប់ពីសាលាទី 1។ វាជំនួសអ្វីដែលមានក្នុងជួរឈរទាំងនោះ។',
     scData: 'ឈ្មោះ៖ បញ្ជីសាលារបស់ក្រសួងអប់រំ 2025-2026។ ទីតាំងប្រហាក់ប្រហែល៖ © OpenStreetMap contributors (ODbL) សម្រាប់រកកន្លែងប៉ុណ្ណោះ។ កុំចម្លងទីតាំងទៅក្នុង Waze។ ចម្លើយរបស់អ្នកនៅក្នុងកម្មវិធីរុករកនេះ។',
     fixStreet: 'ដាក់ None',
-    fixTurns: 'បើកការបត់ទាំងអស់',
+    fixTurns: 'បើកការបត់របស់ផ្លូវនេះ',
     fixLoop: 'កាត់ជា 3 កំណាត់',
     didLoop: 'កាត់ផ្លូវវិលជុំជា 3 កំណាត់',
     cutTitle: 'កាត់ផ្លូវ',
-    cutHint: 'ចុចប៊ូតុង រួចចុចលើផ្លូវ ត្រង់កន្លែងដែលចង់កាត់។ មិនបាច់លុប ហើយគូរឡើងវិញទេ។',
+    cutHint: 'ចុចប៊ូតុង រួចចុចលើផ្លូវ ត្រង់កន្លែងដែលចង់កាត់។ អ្នកនឹងឃើញកន្លែងកាត់មុន រួចទើបបញ្ជាក់។ មិនបាច់លុប ហើយគូរឡើងវិញទេ។',
     cutStart: 'កាត់ផ្លូវលើផែនទី',
     cutNow: 'ចុចលើផ្លូវ ត្រង់កន្លែងដែលចង់កាត់។ ចុច Esc ដើម្បីឈប់។',
     cutStay: 'បន្តកាត់ រហូតដល់ចុច Esc',
@@ -1384,7 +1039,7 @@ const ROAD_CHECK_TEXT = {
     splitEnds: 'ចុងផ្លូវ',
     endsJoin: 'ភ្ជាប់នៅចំណុចប្រសព្វ',
     endsFree: 'ទុកចំហ',
-    splitGo: 'បំបែកផ្លូវនេះ',
+    splitGo: 'មើលមុនបំបែក',
     splitTwoWay: 'ផ្លូវនេះមិនមែនជាផ្លូវទ្វេទិសទេ។',
     splitShort: 'ផ្លូវនេះខ្លីពេកសម្រាប់ចន្លោះនេះ។',
     splitBusy: 'ផ្លូវនេះមានលេខផ្ទះ ការហាមឃាត់ ឬការបិទផ្លូវ។ សូមបំបែកវាដោយដៃ។',
@@ -1397,11 +1052,11 @@ const ROAD_CHECK_TEXT = {
     undo: 'ត្រឡប់វិញ',
     done: 'បានកែ៖ {what}។ វាមិនទាន់រក្សាទុកទេ។',
     undone: 'បានត្រឡប់វិញ។',
-    undoOther: 'អ្នកបានកែអ្វីផ្សេងទៀតហើយ។ សូមប្រើ Ctrl + Z។',
+    undoOther: 'មានការកែផ្សេងទៀតក្រោយមក។ សូមប្រើ Ctrl + Z។',
     same: 'ផ្លូវនេះមានតម្លៃនេះរួចហើយ។',
     cannot: 'កែមិនបានទេ។ ផ្លូវនេះប្រហែលជាត្រូវបានចាក់សោ ឬនៅក្រៅតំបន់របស់អ្នក។',
     didNone: 'Street ជា None{city}',
-    didTurns: 'បើកការបត់ទាំងអស់នៅចំណុចនេះ',
+    didTurns: 'បើកការបត់របស់ផ្លូវនេះ នៅចំណុចនេះ',
     cannotNone: 'ផ្លូវនេះបានកំណត់ Street រួចហើយ។',
     roadPick: 'ជ្រើសរើសផ្លូវមួយលើផែនទី ដើម្បីកែវា។',
     roadOne: 'សូមជ្រើសរើសតែផ្លូវមួយ។ Script នេះកែម្ដងមួយផ្លូវប៉ុណ្ណោះ។',
@@ -1413,11 +1068,11 @@ const ROAD_CHECK_TEXT = {
     paved: 'ផ្លូវកៅស៊ូ ឬបេតុង',
     noSpeed: 'គ្មានល្បឿន',
     speedHint: 'ដាក់តែល្បឿនដែលឃើញលើស្លាកសញ្ញា។',
-    apply: 'ដាក់លើផ្លូវនេះ',
+    apply: 'មើលការប្ដូរនេះ',
     chooseFirst: 'សូមជ្រើសរើសអ្វីមួយដើម្បីប្ដូរ។',
     savePreset: 'រក្សាទុកជាប៊ូតុងរហ័ស',
     presets: 'ប៊ូតុងរហ័សរបស់ខ្ញុំ',
-    presetsHint: 'ចុចមួយដង ដើម្បីដាក់លើផ្លូវដែលបានជ្រើសរើស។',
+    presetsHint: 'ចុចមួយ ដើម្បីមើលការប្ដូរលើផ្លូវដែលបានជ្រើសរើស រួចបញ្ជាក់។',
     remove: 'លុប',
     typeHint: 'សម្រាប់ច្រកតូច ឬផ្លូវធំ សូមសួរអ្នកកែកម្រិតខ្ពស់មុន។',
     colorsIntro: 'ដាក់ពណ៌ផ្លូវលើអេក្រង់ ដើម្បីឃើញអ្វីដែលនៅខ្វះ។',
@@ -1471,6 +1126,67 @@ const ROAD_CHECK_TEXT = {
     clearRight: 'បង្ហាញឡើងវិញនូវអ្វីដែលខ្ញុំបានចុច «ត្រឹមត្រូវហើយ» ({n})',
     scriptsTab: 'ប្រើប៊ូតុង «ពិនិត្យផ្លូវ» នៅខាងលើផែនទី។',
     openPanel: 'បើកផ្ទាំងពិនិត្យ',
+    // Before a change, saving, self-check and reporting a mistake
+    askGo: 'កែដូចនេះ',
+    askNo: 'បោះបង់',
+    askHint: 'មិនទាន់មានអ្វីប្ដូរទេ។ សូមមើលបន្ទាត់ពណ៌ផ្កាឈូកលើផែនទី ហើយប្រៀបធៀបជាមួយរូបផ្កាយរណប។',
+    noneTitle: 'ដាក់ Street ជា None?',
+    turnsTitle: 'បើកការបត់ទាំងនេះ?',
+    cutAsk: 'កាត់ផ្លូវនេះជា 2 កំណាត់?',
+    loopTitle: 'កាត់ផ្លូវវិលជុំនេះ?',
+    nameAsk: 'ប្ដូរឈ្មោះផ្លូវនេះ?',
+    setupAsk: 'ប្ដូរផ្លូវនេះ?',
+    rowStreet: 'Street',
+    rowCity: 'ទីក្រុង',
+    notSet: 'មិនទាន់កំណត់',
+    turnOff: 'បិទ',
+    turnOn: 'បើក',
+    rowLength: 'ប្រវែង',
+    rowDirection: 'ទិសដៅ',
+    twoWay: 'ទ្វេទិស',
+    oneWays: 'ផ្លូវឯកទិសពីរ',
+    lastEdit: 'កែចុងក្រោយដោយ {who} · {date}',
+    warnRecent: '{who} ទើបកែផ្លូវនេះនៅ {date}។ បើអ្នកមិនយល់ស្រប សូមសួរគាត់មុន។',
+    warnBig: 'នេះជាផ្លូវធំ។ កំហុសនៅទីនេះប៉ះពាល់អ្នកបើកបរច្រើន។ បើមិនច្បាស់ សូមសួរអ្នកកែកម្រិតខ្ពស់មុន។',
+    warnNone: 'ប្រើ None តែពេលផ្លូវគ្មានឈ្មោះ ឬអ្នកមិនស្គាល់ឈ្មោះ។ សូមមើលស្លាកសិន។',
+    warnCity: 'ទីក្រុង «{city}» យកពីផ្លូវជិតនេះ។ សូមពិនិត្យថាត្រឹមត្រូវ។',
+    warnTurns: 'បើមានស្លាកហាមបត់ត្រង់នេះ សូមបោះបង់ ហើយបើកតែការបត់ដែលអាចធ្វើបានក្នុង Waze។',
+    warnCut: 'កាត់តែត្រង់កន្លែងដែលឈ្មោះ ប្រភេទ ឬល្បឿនប្ដូរពិត។',
+    warnSplit: 'បំបែកតែពេលមានខណ្ឌកណ្ដាលពិត ធំជាង 5 ម៉ែត្រ។ មើលរូបផ្កាយរណបឱ្យច្បាស់។ ក្រោយបំបែក សូមពិនិត្យការបត់នៅចុងទាំងពីរ។',
+    warnEnds: 'ចុងផ្លូវនឹងមិនភ្ជាប់ទេ។ អ្នកត្រូវភ្ជាប់វាដោយដៃ មុនរក្សាទុក បើមិនដូច្នេះ Waze មិនអាចនាំផ្លូវកាត់ទីនេះបានទេ។',
+    warnSpeed: 'ដាក់តែល្បឿនដែលអ្នកឃើញលើស្លាក។',
+    warnRename: 'ផ្លូវនេះមានឈ្មោះ «{old}» រួចហើយ។ ប្ដូរតែពេលអ្នកដឹងច្បាស់ថាឈ្មោះចាស់ខុស។',
+    warnParts: 'Street នេះមាន {n} កំណាត់លើផែនទី ហើយប៊ូតុងនេះប្ដូរតែមួយកំណាត់។ កំណាត់ផ្សេងនៅឈ្មោះចាស់។',
+    cutBusy: 'ផ្លូវនេះមានលេខផ្ទះ ការហាមឃាត់ ឬការបិទផ្លូវ។ សូមកាត់វាដោយដៃក្នុង Waze។',
+    bigRoad: 'Script នេះមិនប្ដូរប្រភេទផ្លូវធំ ឬប្រភេទពិសេសទេ។ សូមសួរអ្នកកែកម្រិតខ្ពស់។',
+    noCount: 'Waze មិនប្រាប់ចំនួនការកែដែលមិនទាន់រក្សាទុកទេ ដូច្នេះ Script មិនអាចត្រឡប់វិញដោយសុវត្ថិភាព។ គ្មានអ្វីប្ដូរទេ។',
+    saveSoon: 'អ្នកមានការកែ {n} មិនទាន់រក្សាទុក។ Server អាចដាច់បាន។ សូមពិនិត្យ រួចរក្សាទុកឥឡូវ មុនកែបន្ត។',
+    saveFirst: 'អ្នកមានការកែច្រើនដែលមិនទាន់រក្សាទុក។ សូមពិនិត្យ ហើយរក្សាទុកសិន រួចប៊ូតុងកែរបស់ Script នឹងដំណើរការវិញ។',
+    saveFailed: 'Waze រក្សាទុកមិនបានទេ។ ការកែរបស់អ្នកនៅតែក្នុងកម្មវិធីរុករកនេះប៉ុណ្ណោះ។ កុំបិទទំព័រ កុំកែបន្ថែម។ អានសាររបស់ Waze រួចចុច Save ម្ដងទៀតបន្តិចក្រោយ។',
+    broken: 'ការប្ដូរមួយឈប់ពាក់កណ្ដាល ហើយ Script មិនអាចត្រឡប់វិញទាំងស្រុងបានទេ។ កុំរក្សាទុក។ ចុច Ctrl + Z រហូតដល់ផ្លូវដូចដើម ឬផ្ទុកទំព័រឡើងវិញដោយមិនរក្សាទុក។',
+    changedSince: 'ផ្លូវនេះបានប្ដូរ បន្ទាប់ពីអ្នកមើលវា។ គ្មានអ្វីត្រូវបានកែទេ។ សូមសាកម្ដងទៀត។',
+    notRight: 'លទ្ធផលមិនដូចដែលបានបង្ហាញទេ ដូច្នេះ Script បានត្រឡប់វាវិញ។',
+    keysMac: 'គ្រាប់ចុចសម្រាប់ Mac។ ⌘ Cmd ហៅថា Command ហើយ ⌥ Option នៅលើក្ដារចុចខ្លះសរសេរថា alt។',
+    keysWin: 'គ្រាប់ចុចសម្រាប់ Windows។ បើបើកលើ Mac បញ្ជីនេះបង្ហាញគ្រាប់ចុចរបស់ Mac។',
+    keysTaken: 'គ្រាប់ចុចនេះមានអ្វីផ្សេងប្រើរួចហើយ៖ {list}។ អ្នកអាចជ្រើសរើសគ្រាប់ចុចផ្សេងក្នុងបញ្ជីគ្រាប់ចុចរបស់ Waze។',
+    checksTitle: 'ពិនិត្យខ្លួនឯង',
+    checksHint: 'អ្នកកែកម្រិតខ្ពស់ជួយណែនាំ តែមិនអាចពិនិត្យជំនួសអ្នករាល់ថ្ងៃទេ។ គូសតែអ្វីដែលអ្នកបានធ្វើពិត។',
+    beforeNot: 'បើនៅមានអ្វីមិនទាន់គូស ឬនៅមានសញ្ញា ! សូមកុំទាន់រក្សាទុក។',
+    ofAll: '{n} ក្នុង {m}',
+    workChecked: 'រក្សាទុកក្រោយពិនិត្យខ្លួនឯង',
+    workReports: 'កំហុសដែលបានប្រាប់ក្រុម',
+    workRoads: 'ផ្លូវដែលបានរក្សាទុកពេលបើក Script៖ {n}។',
+    reportTitle: 'ធ្វើខុសមែនទេ? ប្រាប់ក្រុមឱ្យឆាប់',
+    reportHint: 'កំហុសអាចកើតលើអ្នកណាក៏បាន។ បើមិនទាន់រក្សាទុក ចុច Ctrl + Z។ បើរក្សាទុករួច សូមចម្លងសារនេះផ្ញើទៅក្រុមភ្លាម ដើម្បីឱ្យគេជួយកែ។',
+    reportPick: 'ជ្រើសរើសផ្លូវដែលខុសលើផែនទី ហើយសារនឹងបង្ហាញនៅទីនេះ។',
+    reportWhich: 'កំហុសនៅត្រង់ណា',
+    reportWrong: 'អ្វីដែលខុស៖',
+    reportExample: 'ឧទាហរណ៍៖ ឈ្មោះខុស',
+    reportCopy: 'ចម្លងសារប្រាប់ក្រុម',
+    reportHello: 'សួស្ដី! ខ្ញុំបានធ្វើខុសលើផែនទី ហើយចង់ឱ្យវាត្រូវបានកែឱ្យឆាប់។',
+    reportChange: 'អ្វីដែលខ្ញុំបានកែ៖ {what} ({when})',
+    reportRoad: 'ផ្លូវ៖ {name}',
+    checks: { layers: 'ខ្ញុំបានមើលរូបផ្កាយរណប ហើយមើល GPS points និង Street View បើមាន', look: 'ខ្ញុំបានមើលឈ្មោះ ទិសដៅ និងការបត់ម្ដងទៀត លើផ្លូវនីមួយៗដែលខ្ញុំកែ', know: 'ខ្ញុំដឹងរឿងនេះពីស្លាក ឬបានឃើញផ្ទាល់ មិនមែនស្មានទេ', few: 'ខ្ញុំបានកែតែអ្វីដែលខ្ញុំដឹង ហើយគ្មានអ្វីប្ដូរដោយចៃដន្យ' },
     // Problems
     allKinds: 'គ្រប់ប្រភេទ ({n})',
     kindOf: '{title} ({n})',
@@ -1489,8 +1205,8 @@ const ROAD_CHECK_TEXT = {
     startWords: 'រៀនម្ដងមួយជំហាន ហើយ Script គូសចំណាំឱ្យអ្នក។ បានធ្វើ {n} ក្នុង {m}។',
     startGo: 'បើកជំហានដំបូង',
     startHide: 'មិនបាច់ទេ',
-    newsTitle: 'មានអ្វីថ្មីក្នុងកំណែ 4.2',
-    news: 'ផ្ទាំងថ្មី “បញ្ជី”៖ នាំចូលកំណត់ត្រាពី Telegram bot, Excel ឬតំណ Waze ហើយពិនិត្យម្ដងមួយកន្លែង។ សាលា 5 នៅភ្នំពេញ អាចពិនិត្យម្ដងមួយទិស៖ ភស្តុតាង ស្លាក ល្បឿន ម៉ោង កន្លែងចាប់ផ្ដើម និងបញ្ចប់។ ផ្ទាំង «សាលា» មានសាលា 242 កន្លែងជាប់ផ្លូវជាតិ។ មើលម្ដងមួយ កត់ត្រាស្លាក និងល្បឿន រួចចម្លងសារសុំ School Zone។ ពីកំណែ 4៖ ដាក់ឈ្មោះជាអង់គ្លេស និងខ្មែរ មើលបញ្ហាម្ដងមួយដោយ Alt + J ពិនិត្យមុនផ្ញើ រៀនម្ដងមួយជំហាន និងស្វែងរកន័យពាក្យក្នុងកម្មវិធី។ ការកំណត់ចាស់របស់អ្នកនៅដដែល។',
+    newsTitle: 'មានអ្វីថ្មីក្នុងកំណែ 4.4',
+    news: 'កំណែនេះដាក់ការប្រុងប្រយ័ត្នជាមុន។ ប៊ូតុងកែនីមួយៗបង្ហាញតម្លៃចាស់ និងថ្មីសិន ហើយកែតែពេលអ្នកបញ្ជាក់។ Script រំលឹកឱ្យរក្សាទុកក្រោយការកែ 5 ហើយប្រាប់បើការរក្សាទុកមិនបានសម្រេច។ ផ្ទាំង «សំណើ» មានបញ្ជីពិនិត្យខ្លួនឯង និងសារប្រាប់ក្រុម ពេលអ្នកធ្វើខុស។ អ្នកប្រើ Mac ឃើញគ្រាប់ចុចរបស់ Mac។ បញ្ជីសាលាត្រូវបានដកចេញសិន រហូតដល់ដឹងថា Waze ទទួលយកប្រភពទិន្នន័យនេះ។ ការកំណត់ និងចម្លើយចាស់របស់អ្នកនៅដដែល។',
     newsOk: 'យល់ហើយ',
     practiceOn: 'Practice mode៖ អ្វីៗនៅទីនេះមិនត្រូវបានរក្សាទុកទេ។ សាកល្បងដោយសេរី។',
     // Edit
@@ -1507,7 +1223,7 @@ const ROAD_CHECK_TEXT = {
     nameIdeas: 'អាចដាក់៖',
     nameNear: 'ផ្លូវដែលភ្ជាប់៖',
     nameSplit: 'បំបែកជាពីរប្រអប់',
-    nameApply: 'ដាក់ឈ្មោះលើផ្លូវនេះ',
+    nameApply: 'មើលឈ្មោះថ្មី មុនដាក់',
     nameNeedEn: 'សូមបញ្ចូលឈ្មោះអង់គ្លេសជាមុនសិន។ ឈ្មោះខ្មែរជាឈ្មោះទីពីរ។',
     nameWrongEn: 'ប្រអប់អង់គ្លេសមានអក្សរខ្មែរ។ សូមដាក់អក្សរខ្មែរក្នុងប្រអប់ខាងក្រោម។',
     nameWrongKm: 'ប្រអប់ខ្មែរមិនទាន់មានអក្សរខ្មែរទេ។',
@@ -1524,7 +1240,7 @@ const ROAD_CHECK_TEXT = {
     beforeMetric: 'ល្បឿនបង្ហាញជា km/h',
     beforeImperial: 'ល្បឿននៅបង្ហាញជា mph',
     beforeLeft: 'សំណើនៅសល់ថ្ងៃនេះ៖ ប្រហែល {n}',
-    beforeReady: 'មើលទៅរួចរាល់ហើយ។ សូមមើលផែនទីម្ដងទៀត រួចរក្សាទុកដោយខ្លួនឯង។',
+    beforeReady: 'អ្នកបានពិនិត្យខ្លួនឯងរួចហើយ។ ឥឡូវអ្នកអាចរក្សាទុកដោយខ្លួនឯង រួចរង់ចាំឱ្យ Waze បញ្ជាក់ថាបានរក្សាទុក។',
     look: 'មើល',
     noteTitle: 'សារប្រាប់អ្នកពិនិត្យ',
     noteHint: 'អ្នកពិនិត្យងាយយល់ព្រម ពេលដឹងថាអ្នកដឹងតាមណា។ ជ្រើសរើស ចម្លង រួចបិទភ្ជាប់ ពេល Waze សួរមូលហេតុក្រោយចុច Send for review។',
@@ -1555,13 +1271,8 @@ const ROAD_CHECK_TEXT = {
     },
     openForum: 'បើកវេទិកាកម្ពុជា',
     workTitle: 'ការងាររបស់ខ្ញុំ',
-    workToday: 'ថ្ងៃនេះ',
-    workWeek: '7 ថ្ងៃ',
-    workTotal: 'សរុប',
-    workStreak: 'ថ្ងៃជាប់គ្នា',
-    workNote: 'ផ្លូវដែលអ្នកបានរក្សាទុកពេលបើក Script ក្នុងកម្មវិធីរុករកនេះ។ វាមិនមែនជាចំនួនកែផ្លូវការរបស់ Waze ទេ។',
-    workGoal: 'គោលដៅបន្ទាប់៖ {n} ផ្លូវ',
-    workNone: 'រក្សាទុកផ្លូវដំបូង ហើយលេខនឹងបង្ហាញនៅទីនេះ។',
+    workNote: 'រាប់តែក្នុងកម្មវិធីរុករកនេះ។ កែតិច តែត្រឹមត្រូវ ល្អជាងកែច្រើន តែខុស។',
+    workNone: 'រក្សាទុកផ្លូវដំបូង ហើយការងាររបស់អ្នកនឹងបង្ហាញនៅទីនេះ។',
     profile: 'ទំព័ររបស់ខ្ញុំលើ Waze',
     localIntro: 'ស្លាកសញ្ញាមកមុនជានិច្ច។ លេខទាំងនេះប្រើពេលគ្មានស្លាក។',
     local: [
@@ -1577,7 +1288,7 @@ const ROAD_CHECK_TEXT = {
     keyNext: 'បញ្ហាបន្ទាប់',
     keyBack: 'បញ្ហាមុន',
     stepDone: 'ធ្វើរួចហើយ',
-    workThanks: 'រក្សាទុក {n} ផ្លូវហើយ។ អរគុណដែលជួយផែនទីកម្ពុជា!',
+    workThanks: 'ផ្លូវដែលបានរក្សាទុក៖ {n}។ អរគុណ! បើឃើញកំហុសក្រោយនេះ សូមប្រាប់ក្រុមឱ្យបានឆាប់ ក្នុងផ្ទាំង «សំណើ»។',
     namePlace: 'ឧទាហរណ៍៖ {name}',
     newTab: 'បើកក្នុងផ្ទាំងថ្មី',
     findings: {
@@ -1685,10 +1396,11 @@ const ROAD_CHECK_TEXT = {
     guideIntro: 'សង្ខេបពី Wazeopedia និងការពិភាក្សារបស់អ្នកកែកម្ពុជា។ ចុចលើមេរៀនមួយ ដើម្បីអាន។',
     /* Each lesson: title, the idea, then the steps */
     guide: [
+      ['ប្រើស្រទាប់ផែនទី (Layers)', 'មើលច្រើនជាងមួយស្រទាប់ មុនកែផ្លូវ។ ស្រទាប់នីមួយៗបង្ហាញអ្វីដែលស្រទាប់ផ្សេងមិនបង្ហាញ។', ['បើកបញ្ជី Layers របស់ Waze។', 'រូបផ្កាយរណប៖ បង្ហាញរាងផ្លូវ តែអាចចាស់ជាងផ្លូវពិត។', 'GPS points៖ បង្ហាញកន្លែងដែលអ្នកបើកបរធ្លាប់បើកពិត។', 'Street View៖ បង្ហាញស្លាក និងឈ្មោះ។ សូមមើលកាលបរិច្ឆេទរូបថតផង។', 'ផ្ទាំង «ពណ៌» របស់ Script៖ បង្ហាញផ្លូវដែលខ្វះឈ្មោះ ឬល្បឿន។']],
       ['គូរផ្លូវថ្មី', 'គូរតែផ្លូវដែលអ្នកដឹងថាមានពិត និងឡានអាចបើកបាន។ មើលជាមុនសិនថាផ្លូវនោះមានរួចហើយឬនៅ។', ['ពង្រីកផែនទី ដើម្បីឃើញផ្លូវច្បាស់លើរូបផ្កាយរណប។', 'ចុចគ្រាប់ចុច I រួចចុចលើផ្លូវចាស់ ត្រង់កន្លែងដែលផ្លូវថ្មីចេញ។', 'ចុចតាមកណ្ដាលផ្លូវ។ ដាក់ចំណុចតែត្រង់កន្លែងដែលផ្លូវបត់។', 'ចុចពីរដងដើម្បីបញ្ចប់ រួចកំណត់ឈ្មោះ ប្រភេទ និងទិសដៅ។']],
       ['ភ្ជាប់ផ្លូវ', 'ចុងផ្លូវត្រូវនៅលើផ្លូវមួយទៀត។ ចំណុចមូលមានន័យថាភ្ជាប់ហើយ។ ផ្លូវដែលប៉ះគ្នាតែមើលឃើញ មិនប្រាកដថាភ្ជាប់ទេ។', ['ជ្រើសរើសផ្លូវ រួចអូសចុងវាទៅលើផ្លូវមួយទៀត។', 'លែងពេលឃើញចំណុចមូល។', 'បើមានជញ្ជាំង ឬប្រឡាយខណ្ឌ កុំភ្ជាប់។']],
       ['ឈ្មោះផ្លូវ', 'ផ្លូវនីមួយៗត្រូវកំណត់ Street។ អង់គ្លេសជាឈ្មោះចម្បង និងខ្មែរជាឈ្មោះទីពីរ។ កុំដាក់ភាសាពីរក្នុងប្រអប់តែមួយ។', ['ជ្រើសរើសផ្លូវ រួចបើក «ឈ្មោះផ្លូវ» ក្នុងផ្ទាំង «កែផ្លូវ»។', 'សរសេរពាក្យពេញ៖ Street 271 មិនមែន St. 271 ទេ។', 'បើមិនស្គាល់ឈ្មោះ សូមដាក់ None។ កុំស្មាន។']],
-      ['ការបត់', 'ព្រួញបៃតងមានន័យថាបត់បាន។ ព្រួញក្រហមមានន័យថាហាមបត់។ បើព្រួញខុស Waze នាំអ្នកបើកបរខុសផ្លូវ។', ['ក្រោយភ្ជាប់ផ្លូវ សូមចុចលើចំណុចប្រសព្វ ដើម្បីមើលព្រួញ។', 'ចុច W ដើម្បីបើកទាំងអស់។', 'បិទតែការបត់ដែលមានស្លាកហាម ឬដែលបត់មិនបានពិតប្រាកដ។']],
+      ['ការបត់', 'ព្រួញបៃតងមានន័យថាបត់បាន។ ព្រួញក្រហមមានន័យថាហាមបត់។ បើព្រួញខុស Waze នាំអ្នកបើកបរខុសផ្លូវ។', ['ក្រោយភ្ជាប់ផ្លូវ សូមចុចលើចំណុចប្រសព្វ ដើម្បីមើលព្រួញ។', 'បើកតែការបត់ដែលអ្នកបើកបរអាចធ្វើបានពិតនៅទីនោះ។', 'គ្រាប់ចុច W បើកទាំងអស់ម្ដង ដូច្នេះសូមមើលព្រួញនីមួយៗឡើងវិញ។']],
       ['ទិសដៅផ្លូវ', 'ផ្លូវថ្មីត្រូវកំណត់ថាជាផ្លូវទ្វេទិស ឬឯកទិស។', ['ជ្រើសរើសផ្លូវ រួចចុច R ដើម្បីប្ដូរទិសដៅ។', 'មើលព្រួញលើផ្លូវ ឱ្យត្រូវនឹងស្លាកសញ្ញា។', 'បើមិនប្រាកដ សូមមើល Street View ឬសួរអ្នកស្រុក។']],
       ['ប្រភេទផ្លូវ', 'ប្រភេទផ្លូវប្រាប់ Waze ថាផ្លូវណាសំខាន់។ ផ្លូវភាគច្រើនក្នុងភូមិ និងបុរី ជាប្រភេទ Street។', ['Street៖ ផ្លូវធម្មតាក្នុងភូមិ និងក្រុង។', 'Parking Lot Road៖ ផ្លូវក្នុងចំណត។', 'Private Road៖ ផ្លូវឯកជន ដែលមិនមែនអ្នកណាក៏ចូលបាន។', 'ច្រកតូច ឬផ្លូវធំ៖ សូមសួរអ្នកកែកម្រិតខ្ពស់មុនប្ដូរ។']],
       ['ល្បឿនកំណត់', 'ប្ដូរទៅ km/h មុនសិន។ ដាក់ល្បឿនតាមស្លាកសញ្ញា ហើយពិនិត្យទិសទាំងពីរ។', ['មើលស្លាកដោយផ្ទាល់ ឬក្នុង Street View។ មើលកាលបរិច្ឆេទរូបថតផង។', 'កាត់ផ្លូវត្រង់កន្លែងដែលល្បឿនប្ដូរ។', 'បើគ្មានស្លាក សូមអាន «ច្បាប់កម្ពុជា» ហើយកុំស្មាន។']],
@@ -1833,11 +1545,11 @@ const ROAD_CHECK_TEXT = {
     scSheet: 'Copy my answers for Excel', scSheetHint: 'Paste into the last 3 columns of the “All schools” sheet, starting at school no. 1. It replaces what is in those columns.',
     scData: 'Names: Ministry of Education school list, 2025-2026. Rough positions: © OpenStreetMap contributors (ODbL), only for finding the place. Don’t copy them into Waze. Your answers stay in this browser.',
     fixStreet: 'Set None',
-    fixTurns: 'Allow all turns',
+    fixTurns: 'Allow this road’s turns',
     fixLoop: 'Cut into 3 parts',
     didLoop: 'the loop now has 3 parts',
     cutTitle: 'Cut a road',
-    cutHint: 'Press the button, then click the road where you want the cut. No need to delete and draw again.',
+    cutHint: 'Press the button, then click the road where you want the cut. You see the cut first, then confirm it. No need to delete and draw again.',
     cutStart: 'Cut a road on the map',
     cutNow: 'Click the road where you want the cut. Press Esc to stop.',
     cutStay: 'Keep cutting until I press Esc',
@@ -1850,7 +1562,7 @@ const ROAD_CHECK_TEXT = {
     splitEnds: 'Ends',
     endsJoin: 'Join at the junctions',
     endsFree: 'Leave open',
-    splitGo: 'Split this road',
+    splitGo: 'Review the split',
     splitTwoWay: 'This road isn’t two-way.',
     splitShort: 'This road is too short for that space.',
     splitBusy: 'This road has house numbers, restrictions or closures. Split it by hand.',
@@ -1863,11 +1575,11 @@ const ROAD_CHECK_TEXT = {
     undo: 'Undo',
     done: 'Changed: {what}. It isn’t saved yet.',
     undone: 'Change undone.',
-    undoOther: 'You have made another edit since. Use Ctrl + Z.',
+    undoOther: 'Something else was edited since. Use Ctrl + Z.',
     same: 'This road already has these values.',
     cannot: 'Couldn’t change it. This road may be locked or outside your area.',
     didNone: 'Street is None{city}',
-    didTurns: 'all turns allowed at this junction',
+    didTurns: 'this road’s turns are allowed at this junction',
     cannotNone: 'This road already has its Street set.',
     roadPick: 'Select one road on the map to edit it.',
     roadOne: 'Select only one road. This script edits one road at a time.',
@@ -1879,11 +1591,11 @@ const ROAD_CHECK_TEXT = {
     paved: 'Paved',
     noSpeed: 'No speed limit',
     speedHint: 'Enter only the speed you see on a sign.',
-    apply: 'Apply to this road',
+    apply: 'Review this change',
     chooseFirst: 'Choose something to change first.',
     savePreset: 'Save as a quick button',
     presets: 'My quick buttons',
-    presetsHint: 'One press applies it to the selected road.',
+    presetsHint: 'Press one to see the change on the selected road, then confirm it.',
     remove: 'Remove',
     typeHint: 'For a narrow alley or a main road, ask a senior editor first.',
     colorsIntro: 'Color the roads on screen to see what is missing.',
@@ -1947,6 +1659,67 @@ const ROAD_CHECK_TEXT = {
     edit: 'Edit this road',
     street3d: 'Street View',
     noPhoto: 'No Street View photo near here.',
+    // Before a change, saving, self-check and reporting a mistake
+    askGo: 'Make this change',
+    askNo: 'Cancel',
+    askHint: 'Nothing has changed yet. Look at the pink line on the map and compare it with the satellite image.',
+    noneTitle: 'Set Street to None?',
+    turnsTitle: 'Allow these turns?',
+    cutAsk: 'Cut this road into 2 parts?',
+    loopTitle: 'Cut this loop?',
+    nameAsk: 'Change this road’s name?',
+    setupAsk: 'Change this road?',
+    rowStreet: 'Street',
+    rowCity: 'City',
+    notSet: 'not set',
+    turnOff: 'off',
+    turnOn: 'allowed',
+    rowLength: 'Length',
+    rowDirection: 'Direction',
+    twoWay: 'two-way',
+    oneWays: 'two one-way roads',
+    lastEdit: 'Last edited by {who} · {date}',
+    warnRecent: '{who} edited this road on {date}. If you see it differently, ask them first.',
+    warnBig: 'This is a main road, so a mistake here reaches many drivers. If you aren’t sure, ask a senior editor first.',
+    warnNone: 'Use None only when the road has no name or you don’t know it. Look for a sign first.',
+    warnCity: 'The city “{city}” comes from the roads nearby. Check that it is right.',
+    warnTurns: 'If a sign forbids one of these turns, cancel, and allow only the real ones in Waze itself.',
+    warnCut: 'Cut only where the name, type or speed really changes.',
+    warnSplit: 'Split only where a real middle strip wider than 5 m divides the road. Look closely at the satellite image. Afterwards, check the turns at both ends.',
+    warnEnds: 'The ends will not be joined. You must join them by hand before you save, or Waze can’t send anyone through here.',
+    warnSpeed: 'Use only a speed you have seen on a sign.',
+    warnRename: 'This road already has the name “{old}”. Change it only if you know that name is wrong.',
+    warnParts: 'This street has {n} parts on the map, and this button changes only one. The others keep the old name.',
+    cutBusy: 'This road has house numbers, restrictions or closures. Cut it by hand in Waze.',
+    bigRoad: 'This script doesn’t change the type of a main road or a special road. Ask a senior editor.',
+    noCount: 'Waze didn’t say how many edits are unsaved, so a change could not be taken back safely. Nothing was changed.',
+    saveSoon: 'You have {n} unsaved edits. The server can go down, so check them and save now, before you go on.',
+    saveFirst: 'You have many unsaved edits. Check and save them first. This script’s edit buttons wait until then.',
+    saveFailed: 'Waze could not save. Your edits are only in this browser. Don’t close the page and don’t edit more. Read Waze’s own message, then press Save again in a moment.',
+    broken: 'A change stopped half way and the script could not take all of it back. Don’t save. Press Ctrl + Z until the road is as it was, or reload the page without saving.',
+    changedSince: 'The road changed after it was shown to you, so nothing was done. Please try again.',
+    notRight: 'The result was not what it should be, so the script took it back.',
+    keysMac: 'Keys for your Mac. ⌘ Cmd is the Command key. ⌥ Option is marked alt on some keyboards.',
+    keysWin: 'Keys for Windows. On a Mac this list shows the Mac keys.',
+    keysTaken: 'Something else already uses: {list}. You can choose other keys in Waze’s own list of keyboard shortcuts.',
+    checksTitle: 'Check your own work',
+    checksHint: 'Senior editors are there to guide you, not to check your work every day. Tick only what you have really done.',
+    beforeNot: 'If something isn’t ticked yet, or still has a !, don’t save yet.',
+    ofAll: '{n} of {m}',
+    workChecked: 'Saves you checked first',
+    workReports: 'Mistakes you reported',
+    workRoads: 'Roads saved with this script on: {n}.',
+    reportTitle: 'Made a mistake? Tell the team soon',
+    reportHint: 'It can happen to anyone. If it isn’t saved yet, press Ctrl + Z. If it is saved, copy this message and send it to the team now, so that it can be fixed.',
+    reportPick: 'Select the road with the mistake on the map, and the message appears here.',
+    reportWhich: 'Where the mistake is',
+    reportWrong: 'What is wrong:',
+    reportExample: 'Example: the name is wrong',
+    reportCopy: 'Copy the message',
+    reportHello: 'Hello, I made a mistake on the map and would like it fixed soon.',
+    reportChange: 'What I changed: {what} ({when})',
+    reportRoad: 'Road: {name}',
+    checks: { layers: 'I looked at the satellite image, and at GPS points and Street View where there are any', look: 'I looked again at the name, direction and turns of each road I edited', know: 'I know this from a sign or from being there, not from a guess', few: 'I changed only what I know, and nothing moved by accident' },
     askHelp: 'Copy a help request',
     helpTitle: 'Please help with this road',
     manyParts: 'This street has {n} parts on the map, so don’t rename only one. Select one part, press Ctrl + A to select the whole street, then change it in Address.',
@@ -1955,8 +1728,8 @@ const ROAD_CHECK_TEXT = {
     startWords: 'Learn one step at a time. The script ticks each one for you. Done: {n} of {m}.',
     startGo: 'Open the first steps',
     startHide: 'No thanks',
-    newsTitle: 'New in version 4.2',
-    news: 'New List tab: import field notes from the Telegram bot, an Excel file or Waze links, and check the places one by one. Five Phnom Penh schools can be checked one direction at a time: evidence, sign, speed, hours, start and end. The Schools tab lists 242 school grounds beside national roads. Go through them one by one, record the sign and speed, and copy a School Zone request. From version 4: name roads in English and Khmer, go through problems one by one with Alt + J, check before you send, learn step by step, and look up editor words. Your old settings are still here.',
+    newsTitle: 'New in version 4.4',
+    news: 'This version puts care first. Each button that changes the map now shows the old and new values, and changes nothing until you confirm. The script reminds you to save after 5 edits, and tells you when a save didn’t work. The Review tab has a self-check, and a message for the team when you made a mistake. Mac users see the Mac keys. The list of schools is out until it is clear that Waze accepts its data source. Your settings and old answers are kept.',
     newsOk: 'Got it',
     practiceOn: 'Practice mode: nothing here is saved, so try anything.',
     // Edit
@@ -1973,7 +1746,7 @@ const ROAD_CHECK_TEXT = {
     nameIdeas: 'You could use:',
     nameNear: 'Joined roads:',
     nameSplit: 'Move into two boxes',
-    nameApply: 'Name this road',
+    nameApply: 'Review the new name',
     nameNeedEn: 'Enter the English name first. Khmer goes in as the alternate name.',
     nameWrongEn: 'The English box has Khmer letters. Put them in the box below.',
     nameWrongKm: 'The Khmer box has no Khmer letters yet.',
@@ -1990,7 +1763,7 @@ const ROAD_CHECK_TEXT = {
     beforeMetric: 'Speeds are shown in km/h',
     beforeImperial: 'Speeds are still shown in mph',
     beforeLeft: 'Suggestions left today: about {n}',
-    beforeReady: 'This looks ready. Look at the map once more, then save it yourself.',
+    beforeReady: 'You have checked your own work. Now save it yourself, and wait until Waze says it is saved.',
     look: 'Look',
     noteTitle: 'Note for the reviewer',
     noteHint: 'Reviewers approve sooner when they know how you know. Choose, copy, then paste it when Waze asks for the reason, after you press Send for review.',
@@ -2021,13 +1794,8 @@ const ROAD_CHECK_TEXT = {
     },
     openForum: 'Open the Cambodia forum',
     workTitle: 'My work',
-    workToday: 'Today',
-    workWeek: '7 days',
-    workTotal: 'Total',
-    workStreak: 'Days in a row',
-    workNote: 'Roads you saved with this script on, in this browser. It isn’t Waze’s official edit count.',
-    workGoal: 'Next goal: {n} roads',
-    workNone: 'Save your first road and your numbers appear here.',
+    workNote: 'Counted in this browser only. A few careful edits help more than many quick ones.',
+    workNone: 'Save your first road and your work appears here.',
     profile: 'My page on Waze',
     localIntro: 'Signs always come first. These numbers are for when there is no sign.',
     local: [
@@ -2043,7 +1811,7 @@ const ROAD_CHECK_TEXT = {
     keyNext: 'Next problem',
     keyBack: 'Previous problem',
     stepDone: 'I did this',
-    workThanks: 'Roads saved: {n}. Thank you for helping the map of Cambodia!',
+    workThanks: 'Roads saved: {n}. Thank you! If you notice a mistake later, tell the team soon, from the Review tab.',
     namePlace: 'Example: {name}',
     newTab: 'opens in a new tab',
     findings: {
@@ -2150,10 +1918,11 @@ const ROAD_CHECK_TEXT = {
     },
     guideIntro: 'A summary of Wazeopedia and of what Cambodian editors discuss. Press a lesson to read it.',
     guide: [
+      ['Use the layers', 'Look at more than one layer before you change a road. Each one shows something the others miss.', ['Open Waze’s own Layers menu.', 'Satellite imagery: shows the shape of the road, but can be older than the real road.', 'GPS points: show where drivers have really driven.', 'Street View: shows signs and names. Check the date of the photo.', 'This script’s Colors tab: shows roads with no name or no speed.']],
       ['Draw a new road', 'Draw only roads you know are real and that cars can use. Look first whether the road is already there.', ['Zoom in until you see the road clearly on the satellite image.', 'Press I, then click the old road where the new one starts.', 'Click along the middle of the road. Add a point only where it bends.', 'Double-click to finish, then set its name, type and direction.']],
       ['Join roads', 'A road’s end has to sit on the other road. A round dot means they’re joined. Roads that only look like they touch may not be.', ['Select the road and drag its end onto the other road.', 'Let go when you see the round dot.', 'If a wall or canal separates them, leave them apart.']],
       ['Street names', 'Every road needs its Street set. English is the main name and Khmer the alternate name. Never put both in one box.', ['Select the road and open “Road name” in the Edit tab.', 'Write words in full: Street 271, not St. 271.', 'If you don’t know the name, set None. Don’t guess.']],
-      ['Turns', 'A green arrow means drivers may turn. A red arrow means they may not. A wrong arrow sends drivers the wrong way.', ['After joining roads, click the junction to see its arrows.', 'Press W to allow all of them.', 'Block only the turns that a sign forbids or that really can’t be made.']],
+      ['Turns', 'A green arrow means drivers may turn. A red arrow means they may not. A wrong arrow sends drivers the wrong way.', ['After joining roads, click the junction to see its arrows.', 'Allow only the turns that a driver may really make there.', 'W allows all of them at once, so look at each arrow again after you use it.']],
       ['Direction', 'A new road has to be set as two-way or one-way.', ['Select the road and press R to change its direction.', 'Compare the arrows on the road with the signs.', 'If you aren’t sure, look at Street View or ask someone who lives there.']],
       ['Road types', 'The type tells Waze how important a road is. Most roads in a village or borey are Street.', ['Street: a normal road in a village or city.', 'Parking Lot Road: a road inside a car park.', 'Private Road: a road that not everyone may enter.', 'Narrow alleys and main roads: ask a senior editor before you change them.']],
       ['Speed limits', 'Switch to km/h first. Use the speed on the sign, and check both directions.', ['See the sign yourself or in Street View. Check the date of the photo too.', 'Cut the road where the speed changes.', 'If there is no sign, read “Cambodia” and don’t guess.']],
@@ -2239,6 +2008,13 @@ const ROAD_CHECK_TEXT = {
 function startRoadCheck() {
   'use strict';
 
+  /* Texts name the keys that are on this computer. A Mac has Option for Alt, and Command for most of Ctrl */
+  const IS_MAC = /mac/i.test(navigator.userAgentData?.platform || navigator.platform || '');
+  const keysFor = (text) => text.replace(/Ctrl \+ A(?![a-z])/g, 'Control + A').replace(/Ctrl \+ /g, '⌘ Cmd + ').replace(/Alt \+ /g, '⌥ Option + ');
+  const forMac = (x) => (typeof x === 'string' ? keysFor(x) : Array.isArray(x) ? x.map(forMac) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, forMac(v)])) : x);
+  const TEXTS = IS_MAC ? forMac(ROAD_CHECK_TEXT) : ROAD_CHECK_TEXT;
+  const keyName = (keys) => (IS_MAC ? keysFor(keys) : keys);
+
   const SCRIPT_ID = 'road-check-km';
   const STORE = 'road-check-km:v1';
   const LAYER = 'Road Check';
@@ -2252,10 +2028,10 @@ function startRoadCheck() {
   const SPEEDS = [20, 30, 40, 50, 60, 70, 80, 90, 100];
   const ALL_CHECKS = RoadCheckCore.ORDER;
   const COLOR_MODES = ['off', 'problems', 'noName', 'noKhmer', 'noSpeed', 'deadEnd', 'unpaved', 'locked'];
-  const NEWS = 4.3; // raise this when a version has news to show
+  const NEWS = 4.4; // raise this when a version has news to show
   const SIZES = [1, 1.15, 1.3];
-  const STEPS = Object.keys(ROAD_CHECK_TEXT.en.path);
-  const GOALS = [1, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000];
+  const STEPS = Object.keys(TEXTS.en.path);
+  const CHECKS = Object.keys(TEXTS.en.checks);
   // Opened only when someone presses them
   const LINKS = {
     forum: 'https://www.waze.com/discuss/c/editors/cambodia/4161',
@@ -2270,6 +2046,7 @@ function startRoadCheck() {
   const FIVE = ROAD_CHECK_PHNOM_PENH.map((g) => ({ ...g, five: true, lat: g.near.lat, lon: g.near.lon, where: { km: g.where[0], en: g.where[1] } }));
   const PLACES = [...SCHOOLS, ...FIVE];
   const SCHOOL_LAYER = 'Road Check schools';
+  const NO_PLACES = !PLACES.length; // then there is no Schools tab, and old answers stay stored as they are
   const LIST_LAYER = 'Road Check list';
   const LIST_STORE = `${STORE}:lists`;
   const MARK_STORE = `${STORE}:marks`;
@@ -2308,8 +2085,8 @@ function startRoadCheck() {
     return [key, { ...Object.fromEntries(legs), done: r.done === true, note: typeof r.note === 'string' ? r.note.slice(0, 200) : '' }];
   }));
   const settings = {
-    zones: zonesFrom(saved.zones),
-    schools: answersFrom(saved.schools),
+    zones: NO_PLACES ? plain(saved.zones) : zonesFrom(saved.zones),
+    schools: NO_PLACES ? plain(saved.schools) : answersFrom(saved.schools),
     scRoad: SCHOOLS.some((x) => x.road === saved.scRoad) ? saved.scRoad : '',
     scProvince: SCHOOLS.some((x) => x.province === saved.scProvince) ? saved.scProvince : '',
     scTodo: saved.scTodo === true,
@@ -2334,7 +2111,8 @@ function startRoadCheck() {
     path: Object.fromEntries(STEPS.filter((x) => plain(saved.path)[x] === true).map((x) => [x, true])),
     startHide: saved.startHide === true,
     news: Object.keys(saved).length ? Number(saved.news) || 0 : NEWS, // a new user has no old version to compare with
-    work: { days: Object.fromEntries(Object.entries(plain(plain(saved.work).days)).filter(([, n]) => Number.isFinite(n) && n > 0).sort().slice(-60)), total: Math.max(0, Number(plain(saved.work).total) || 0) },
+    work: { ...plain(saved.work), ...Object.fromEntries(['total', 'saves', 'checked', 'reports'].map((k) => [k, Math.max(0, Number(plain(saved.work)[k]) || 0)])) },
+    log: (Array.isArray(saved.log) ? saved.log : []).filter((x) => [x?.at, x?.lon, x?.lat].every(Number.isFinite) && typeof x.km === 'string' && typeof x.en === 'string').slice(-30).map((x) => ({ at: x.at, lon: x.lon, lat: x.lat, ids: (Array.isArray(x.ids) ? x.ids : []).filter(Number.isFinite).slice(0, 5), km: x.km.slice(0, 600), en: x.en.slice(0, 600) })),
   };
   const persist = () => {
     try {
@@ -2346,17 +2124,18 @@ function startRoadCheck() {
 
   const state = { sdk: null, findings: [], open: false, tab: 'check', why: null, active: null, imperial: false, status: 'wait', layer: false, cutLayer: false, cutting: false, segments: [], colorLayer: false, colorCount: 0, selected: [], road: null, draft: {}, types: [], reviews: [], user: null, toast: null,
     all: [], own: [], kind: '', at: 0, practice: false, unsaved: null, pending: 0, address: null, form: null, near: [], sources: new Set(), part: 'path', query: '', lesson: null, step: null, profile: null,
+    ask: null, before: null, foreign: false, broken: false, saveFailed: false, made: [], lastRoad: null, checks: new Set(), taken: [], reportOf: '', reportWords: '', reported: new Set(),
     school: null, scAt: 0, scFrom: null, scQuery: '', scWaze: null, scFive: false, scDir: 'a', scLayer: false, scDrawn: '', scBox: null,
     lists: savedLists(), liAt: null, liPlace: 0, liFrom: null, liQuery: '', liNear: null, liPaste: false, liText: '', liDrop: false, liLayer: false, liDrawn: '' };
   const edited = new Set(); // roads this person edited, and the roads joined to a junction they edited
   const touched = new Set(); // only the roads this person edited
 
-  const words = () => ROAD_CHECK_TEXT[settings.lang];
+  const words = () => TEXTS[settings.lang];
   const fill = (text, vars) => String(text).replace(/\{(\w+)\}/g, (all, key) => (key in vars ? String(vars[key]) : all));
-  const t = (key, vars = {}) => fill(words()[key] ?? ROAD_CHECK_TEXT.en[key] ?? key, vars);
+  const t = (key, vars = {}) => fill(words()[key] ?? TEXTS.en[key] ?? key, vars);
   const fText = (f, part, lang = settings.lang) => {
     const metres = f.metres == null ? '' : f.metres < 1 ? '1' : String(Math.round(f.metres));
-    return fill(ROAD_CHECK_TEXT[lang].findings[f.type][part], { d: metres, v: f.value ?? '', name: RoadCheckCore.tidyName(f.name), full: RoadCheckCore.writeInFull(f.name) });
+    return fill(TEXTS[lang].findings[f.type][part], { d: metres, v: f.value ?? '', name: RoadCheckCore.tidyName(f.name), full: RoadCheckCore.writeInFull(f.name) });
   };
 
   let toastTimer = null;
@@ -2452,6 +2231,12 @@ function startRoadCheck() {
     .chips button[aria-pressed="true"] { border-color: #0a66c2; background: #e8f1fb; font-weight: 600; }
     .tool { margin: 0 0 12px; padding: 0 0 12px; border-bottom: 1px solid #e3e8ec; }
     .tool h3 { margin-top: 0; }
+    .ask { margin: 0 0 12px; padding: 10px 12px; border: 2px solid #d81b60; border-radius: 8px; background: #fff; }
+    .ask h3 { margin: 0 0 4px; }
+    .ask ul { margin: 6px 0; padding: 0; list-style: none; }
+    .ask li { padding: 4px 0; border-top: 1px solid #eef1f4; overflow-wrap: anywhere; }
+    .ask li span { display: block; font-size: 12.5px; color: #52606d; }
+    .ask s { color: #52606d; text-decoration: none; }
     .now { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: #f3f6f8; font-size: 13px; }
     .wide { width: 100%; min-height: 38px; margin-top: 2px; }
     .row2 { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
@@ -2496,6 +2281,7 @@ function startRoadCheck() {
     .words dt { font-weight: 600; margin-top: 8px; }
     .words { display: block; }
     .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 6px 0; }
+    .stats.two { grid-template-columns: repeat(2, 1fr); }
     .stats div { padding: 8px 4px; border-radius: 8px; background: #f3f6f8; text-align: center; font-size: 12px; line-height: 1.4; }
     .stats b { display: block; font-size: 18px; line-height: 1.5; }
     .facts { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -2633,7 +2419,7 @@ function startRoadCheck() {
       root.append(
         el(
           'button',
-          { class: 'pill', type: 'button', 'data-k': 'pill', title: `${t('open')} ${t('name')} (Alt + K)`, onclick: () => { state.open = true; render(); schedule(0); } },
+          { class: 'pill', type: 'button', 'data-k': 'pill', title: `${t('open')} ${t('name')} (${keyName('Alt + K')})`, onclick: () => { state.open = true; render(); schedule(0); } },
           t('name'),
           el('span', { class: `dot ${n ? 'bad' : ''}` }, state.status === 'paused' ? '!' : state.status === 'ok' ? (n ? String(n) : '✓') : '…'),
         ),
@@ -2646,13 +2432,14 @@ function startRoadCheck() {
       el('button', { type: 'button', role: 'tab', 'data-k': `tab-${id}`, tabindex: state.tab === id || (state.tab === 'settings' && id === 'check') ? 0 : -1, 'aria-selected': String(state.tab === id), onclick: () => openTab(id) }, label);
     const body = el('main', { role: 'tabpanel', tabindex: -1 });
     const pages = { guide: renderGuide, road: renderRoad, colors: renderColors, review: renderReview, schools: renderSchools, list: renderList, settings: renderSettings, check: renderCheck };
+    renderTop(body);
     pages[state.tab](body);
     root.append(
       el(
         'section',
         { class: 'panel', role: 'dialog', 'aria-label': t('name') },
         el('header', { onpointerdown: startDrag }, el('h1', {}, t('name')), langSwitch(), el('button', { class: 'x', type: 'button', title: t('tabSettings'), 'aria-label': t('tabSettings'), 'aria-pressed': String(state.tab === 'settings'), onclick: () => openTab(state.tab === 'settings' ? 'check' : 'settings') }, '⚙'), el('button', { class: 'x', type: 'button', title: t('close'), 'aria-label': t('close'), onclick: () => { state.open = false; render(); } }, '×')),
-        el('nav', { role: 'tablist' }, tab('check', t('tabCheck')), tab('road', t('tabRoad')), tab('list', t('tabList')), tab('schools', t('tabSchools')), tab('colors', t('tabColors')), tab('review', t('tabReview')), tab('guide', t('tabGuide'))),
+        el('nav', { role: 'tablist' }, tab('check', t('tabCheck')), tab('road', t('tabRoad')), tab('list', t('tabList')), !NO_PLACES && tab('schools', t('tabSchools')), tab('colors', t('tabColors')), tab('review', t('tabReview')), tab('guide', t('tabGuide'))),
         body,
         state.toast && el('div', { class: 'toast', role: 'status' }, el('span', {}, state.toast.message), state.toast.canUndo && el('button', { type: 'button', onclick: undoLast }, t('undo'))),
         el('footer', {}, t('footer')),
@@ -2661,6 +2448,27 @@ function startRoadCheck() {
     place();
     body.scrollTop = scroll;
     if (focus) restoreFocus(focus);
+  }
+
+  /* ---- the top of every tab: a change that waits for a yes, and what must not wait ---- */
+  function renderTop(body) {
+    const { ask, pending } = state;
+    const warn = (key, ...more) => body.append(el('div', { class: 'note warn', role: 'alert' }, t(key, { n: pending }), ...more));
+    if (state.broken) warn('broken');
+    if (state.saveFailed) warn('saveFailed');
+    if (ask) {
+      body.append(
+        el('section', { class: 'ask', 'aria-label': say(ask.title) },
+          el('h3', { role: 'status' }, say(ask.title)),
+          el('p', { class: 'small', style: 'margin:0' }, ask.header.map((x) => say(x)).join(' · ')),
+          el('ul', {}, ask.rows.map(([label, old, now]) => el('li', {}, el('span', {}, say(label)), say(old) && [el('s', {}, say(old)), ' → '], el('b', {}, say(now))))),
+          ask.warn.map((x) => el('p', { class: 'warnline' }, say(x))),
+          el('p', { class: 'small', style: 'margin:0 0 8px' }, t('askHint')),
+          el('div', { class: 'btns' }, button(t('askGo'), ask.go, { class: 'fix', 'data-k': 'ask-go' }), button(t('askNo'), ask.close, { 'data-k': 'ask-no' }))),
+      );
+    } else if (pending >= SAVE_SOON && !state.practice && !state.saveFailed && !state.broken) {
+      warn(pending >= SAVE_NOW ? 'saveFirst' : 'saveSoon', state.tab !== 'review' && button(t('beforeTitle'), () => openTab('review'), { class: 'main' }));
+    }
   }
 
   /* ---- Problems tab ---- */
@@ -2709,7 +2517,7 @@ function startRoadCheck() {
     const i = list.findIndex((f) => f.key === state.active);
     body.append(
       el('div', { class: 'flow' }, el('span', { role: 'status' }, i < 0 ? t('pressNext') : t('position', { i: i + 1, n })),
-        button(t('goBack'), () => step(-1), { title: 'Alt + Shift + J', 'data-k': 'flow-back' }), button(t('goNext'), () => step(1), { class: 'main', title: 'Alt + J', 'data-k': 'flow-next' })),
+        button(t('goBack'), () => step(-1), { title: keyName('Alt + Shift + J'), 'data-k': 'flow-back' }), button(t('goNext'), () => step(1), { class: 'main', title: keyName('Alt + J'), 'data-k': 'flow-next' })),
     );
     // Long lists come in pages, and the page with the current problem is the one that shows
     const from = Math.floor(Math.max(0, i) / MAX_SHOWN) * MAX_SHOWN;
@@ -2762,7 +2570,7 @@ function startRoadCheck() {
         button(t('show'), () => { state.at = Math.max(0, inKind().indexOf(f)); showOnMap(f); }, { class: 'main', 'data-k': `show-${f.key}` }),
         f.type === 'street' && button(t('fixStreet'), () => fixStreet(f.ids[0]), { class: 'fix' }),
         f.type === 'loop' && button(t('fixLoop'), () => fixLoop(f.ids), { class: 'fix' }),
-        f.type === 'turns' && button(t('fixTurns'), () => fixTurns(f.nodeId), { class: 'fix' }),
+        f.type === 'turns' && button(t('fixTurns'), () => fixTurns(f.nodeId, f.ids[0]), { class: 'fix' }),
         many && (f.type === 'nameShort' || f.type === 'name') && nameButton,
         button(t('edit'), () => editRoad(f), { class: named && !many ? 'fix' : '', 'data-k': `edit-${f.key}` }),
         button(openWhy ? t('hideWhy') : t('why'), () => { state.why = openWhy ? null : f.key; render(); }, { 'aria-expanded': String(openWhy), 'data-k': `why-${f.key}` }),
@@ -2774,7 +2582,7 @@ function startRoadCheck() {
 
   /** Both languages, because a senior editor who can help may not read Khmer. */
   const helpText = (f) =>
-    ['km', 'en'].map((lang) => `${ROAD_CHECK_TEXT[lang].helpTitle}\n${fText(f, 'title', lang)}: ${fText(f, 'detail', lang)}`).join('\n\n') + `\n\n${linkFor(f)}`;
+    ['km', 'en'].map((lang) => `${TEXTS[lang].helpTitle}\n${fText(f, 'title', lang)}: ${fText(f, 'detail', lang)}`).join('\n\n') + `\n\n${linkFor(f)}`;
 
   async function streetView(f) {
     try {
@@ -2804,7 +2612,7 @@ function startRoadCheck() {
   const statusOf = (x) => (x.five ? RoadCheckCore.guideStatus(x, settings.zones[x.key]) : RoadCheckCore.schoolStatus(settings.schools[x.key]));
   const schoolList = () => (state.scFive ? FIVE : RoadCheckCore.pickSchools(SCHOOLS, { road: settings.scRoad, province: settings.scProvince, todo: settings.scTodo, query: state.scQuery, answers: settings.schools, from: state.scFrom }));
   const kmFar = (x) => { const d = RoadCheckCore.metresApart(state.scFrom, x) / 1000; return t('scFar', { d: d < 10 ? d.toFixed(1) : Math.round(d) }); };
-  const signSpeed = (v, lang = settings.lang) => (v ? `${v} km/h` : ROAD_CHECK_TEXT[lang].scNoSpeed);
+  const signSpeed = (v, lang = settings.lang) => (v ? `${v} km/h` : TEXTS[lang].scNoSpeed);
 
   const mapMiddle = async () => {
     const [w, s, e, n] = await state.sdk.Map.getMapExtent();
@@ -2878,7 +2686,7 @@ function startRoadCheck() {
   function zoneRequest(x, a) {
     const url = linkFor({ ids: [], lon: a.spot[0], lat: a.spot[1] });
     return ['km', 'en'].map((lang) => {
-      const w = ROAD_CHECK_TEXT[lang];
+      const w = TEXTS[lang];
       return `${w.scAskTitle}: ${x[lang]}, ${x.where[lang]}\n${w.scAskSign}\n${fill(w.scAskSpeed, { v: signSpeed(a.speed, lang) })}\n${fill(w.scAskPlace, { url })}`;
     }).join('\n\n');
   }
@@ -3064,7 +2872,7 @@ function startRoadCheck() {
   /** The schools as dots with names. The open one always shows while its tab is open. */
   async function drawSchools() {
     const { sdk } = state;
-    if (!sdk) return;
+    if (!sdk || NO_PLACES) return;
     const now = state.open && state.tab === 'schools' ? state.school : null;
     const shown = PLACES.filter((x) => (settings.scMap && !!x.five === state.scFive) || x.key === now);
     const key = JSON.stringify([settings.lang, now, shown.map((x) => x.key + statusOf(x))]);
@@ -3106,6 +2914,7 @@ function startRoadCheck() {
 
   /** A box in the editor's own list of layers, the same as the one in the tab. */
   async function addSchoolBox() {
+    if (NO_PLACES) return;
     const name = t('scLayer');
     if (await quietly(async () => { await state.sdk.LayerSwitcher.addLayerCheckbox({ name, isChecked: settings.scMap }); return true; }, false)) state.scBox = name;
   }
@@ -3239,7 +3048,7 @@ function startRoadCheck() {
   function itemRequest(x) {
     const m = nowList().marks[x.id] || {};
     return ['km', 'en'].map((lang) => {
-      const w = ROAD_CHECK_TEXT[lang];
+      const w = TEXTS[lang];
       return [`${w.liAskTitle}: ${x.title}`, m.seen ? w.liAskSeen : w.liAskNot, m.note, `Permalink: ${linkFor({ ids: x.ids, lon: x.lon, lat: x.lat })}`].filter(Boolean).join('\n');
     }).join('\n\n');
   }
@@ -3420,7 +3229,7 @@ function startRoadCheck() {
       box.append(el('p', { class: 'small', style: 'margin:0 0 4px' }, t('localIntro')), ...words().local.flatMap(factTable), el('h3', {}, t('linksTitle')), el('ul', { class: 'list2' }, Object.entries(LINKS).map(([id, href]) => el('li', {}, link(href, words().links[id], id === 'forum' ? () => tick('hello') : null)))));
     },
     keys(box) {
-      box.append(el('h3', { style: 'margin-top:0' }, t('keysTitle')), keyList(words().keys));
+      box.append(el('h3', { style: 'margin-top:0' }, t('keysTitle')), el('p', { class: 'small', style: 'margin:0 0 8px' }, t(IS_MAC ? 'keysMac' : 'keysWin')), keyList(words().keys), state.taken.length ? el('div', { class: 'note warn' }, t('keysTaken', { list: state.taken.map(keyName).join(', ') })) : '');
     },
   };
 
@@ -3429,7 +3238,7 @@ function startRoadCheck() {
     const flat = (x) => (Array.isArray(x) ? x.map(flat).join(' ') : String(x));
     const wanted = RoadCheckCore.tidyName(query).toLowerCase().split(' ').filter(Boolean);
     const search = (part) => words()[part].map((x, i) => [x, i]).filter(([, i]) => {
-      const text = ['km', 'en'].map((lang) => flat(ROAD_CHECK_TEXT[lang][part][i] || '')).join(' ').toLowerCase();
+      const text = ['km', 'en'].map((lang) => flat(TEXTS[lang][part][i] || '')).join(' ').toLowerCase();
       return wanted.every((w) => text.includes(w));
     });
     return { words: search('words'), guide: search('guide'), local: search('local'), keys: search('keys') };
@@ -3458,18 +3267,14 @@ function startRoadCheck() {
     fillLearn(box);
   }
 
-  /* ---- My work: counts kept in this browser only ---- */
+  /* ---- My work: care first, then how much. Kept in this browser only ---- */
   function renderWork(box) {
-    const { today: day, week, streak } = RoadCheckCore.workOf(settings.work.days);
-    const { total } = settings.work;
+    const { total, saves, checked, reports } = settings.work;
     box.append(el('h3', { style: 'margin-top:16px' }, t('workTitle')));
     if (!total) box.append(el('p', { class: 'small', style: 'margin:0' }, t('workNone')));
     else {
-      const stat = (label, value) => el('div', {}, el('b', {}, String(value)), label);
-      const goal = GOALS.find((x) => x > total);
-      box.append(el('div', { class: 'stats' }, stat(t('workToday'), day), stat(t('workWeek'), week), stat(t('workStreak'), streak), stat(t('workTotal'), total)));
-      if (goal) box.append(el('div', { class: 'meter' }, el('i', { style: `width:${Math.round((total / goal) * 100)}%` })), el('p', { class: 'small', style: 'margin:0' }, t('workGoal', { n: goal })));
-      box.append(el('p', { class: 'small', style: 'margin:4px 0' }, t('workNote')));
+      const stat = (label, value) => el('div', {}, el('b', {}, value), label);
+      box.append(el('div', { class: 'stats two' }, stat(t('workChecked'), saves ? t('ofAll', { n: checked, m: saves }) : '–'), stat(t('workReports'), String(reports))), el('p', { class: 'small', style: 'margin:4px 0' }, `${t('workRoads', { n: total })} ${t('workNote')}`));
     }
     if (state.profile) box.append(el('p', { style: 'margin:6px 0 0' }, link(state.profile, t('profile'))));
   }
@@ -3477,13 +3282,18 @@ function startRoadCheck() {
   function countSaved() {
     const n = Math.min(touched.size, state.pending || touched.size);
     touched.clear();
-    if (!n || state.practice) return;
-    const day = RoadCheckCore.dayKey(new Date());
-    settings.work.days[day] = (settings.work.days[day] || 0) + n;
-    settings.work.total += n;
-    tick('save');
+    const { made } = state;
+    state.made = [];
+    if (state.practice) return;
+    settings.log = [...settings.log, ...made.map(logged)].slice(-30);
+    if (n) {
+      settings.work.total += n;
+      settings.work.saves += 1;
+      if (CHECKS.every((x) => state.checks.has(x))) settings.work.checked += 1;
+      tick('save');
+      toast(t('workThanks', { n }));
+    }
     persist();
-    toast(t('workThanks', { n }));
   }
 
   function renderSettings(body) {
@@ -3499,7 +3309,7 @@ function startRoadCheck() {
       toggle(settings.rings, t('setRings'), (e) => { settings.rings = e.target.checked; persist(); draw(); }),
       el('h3', {}, t('setChecks')),
       ...ALL_CHECKS.map((c) =>
-        toggle(!settings.off.includes(c), ROAD_CHECK_TEXT[settings.lang].findings[c].title, (e) => {
+        toggle(!settings.off.includes(c), TEXTS[settings.lang].findings[c].title, (e) => {
           settings.off = e.target.checked ? settings.off.filter((x) => x !== c) : [...settings.off, c];
           persist();
           schedule(0);
@@ -3543,6 +3353,8 @@ function startRoadCheck() {
       el('div', { class: 'now' }, el('span', { class: 'small' }, t('thisRoad')), el('b', {}, names.join(' · ') || t('noName')),
         [state.address?.city, typeName(road.roadType), speeds, road.flagAttributes?.unpaved ? t('unpaved') : t('paved'), t('levelNow', { n: lock + 1 })].filter(Boolean).join(' · ')),
     );
+    const last = lastEdit(road);
+    if (last) body.append(el('p', { class: 'small', style: 'margin:-6px 0 10px' }, t('lastEdit', { who: last.who, date: dayOf(last.at) })));
     if (road.primaryStreetId == null) {
       body.append(el('div', { class: 'note warn' }, words().findings.street.detail, button(t('fixStreet'), () => fixStreet(road.id), { class: 'fix' })));
     }
@@ -3608,35 +3420,47 @@ function startRoadCheck() {
 
   /** Puts the two names on one road. Other alternate names stay. */
   function nameRoad(segmentId) {
-    const en = RoadCheckCore.tidyName(state.form.en);
-    const km = RoadCheckCore.tidyName(state.form.km);
-    const { oldKm } = state.form;
-    return change('', async () => {
-      if (!en && !km) throw new Error('chooseFirst');
-      if (/km|both/.test(RoadCheckCore.scriptOf(en))) throw new Error('nameWrongEn');
-      if (km && !/km|both/.test(RoadCheckCore.scriptOf(km))) throw new Error('nameWrongKm');
-      if (!en) throw new Error('nameNeedEn');
-      await mayEdit(segmentId);
-      const { DataModel: dm } = state.sdk;
-      const road = await dm.Segments.getById({ segmentId });
-      const city = await cityFor(segmentId);
-      if (!city) throw new Error('nameNoCity');
-      const streetId = async (streetName) => ((await quietly(() => dm.Streets.getStreet({ cityId: city.id, streetName }), null)) || (await dm.Streets.addStreet({ cityId: city.id, streetName }))).id;
-      const before = road.alternateStreetIds || [];
-      const main = await streetId(en);
-      const alts = before.filter((id) => id !== main && !(km && id === oldKm));
-      if (km) {
-        const id = await streetId(km);
-        if (!alts.includes(id)) alts.push(id);
-      }
-      if (main === road.primaryStreetId && alts.length === before.length && alts.every((id) => before.includes(id))) throw new Error('same');
-      await dm.Segments.updateAddress({ segmentId, addressData: { primaryStreetId: main, alternateStreetIds: alts } });
-      // Look again: a name that did not arrive, or one that went missing, takes the whole change back
-      const now = await dm.Segments.getById({ segmentId });
-      if (now.primaryStreetId !== main || !alts.every((id) => (now.alternateStreetIds || []).includes(id))) throw new Error('the names did not stay');
-      tick('name');
-      return t('didName', { name: [en, km].filter(Boolean).join(' · ') });
-    });
+    const { DataModel: dm } = state.sdk;
+    return propose(
+      async () => {
+        const en = RoadCheckCore.tidyName(state.form?.en);
+        const km = RoadCheckCore.tidyName(state.form?.km);
+        if (!en && !km) stop('chooseFirst');
+        if (/km|both/.test(RoadCheckCore.scriptOf(en))) stop('nameWrongEn');
+        if (km && !/km|both/.test(RoadCheckCore.scriptOf(km))) stop('nameWrongKm');
+        if (!en) stop('nameNeedEn');
+        const now = await roadNow(segmentId);
+        const { city, guess } = await cityFor(segmentId);
+        if (!city) stop('nameNoCity');
+        const { oldKm } = state.form;
+        const old = now.address?.street?.name || '';
+        const oldKhmer = (now.address?.altStreets || []).map((x) => x.street || x).find((x) => x?.id === oldKm)?.name || '';
+        if (en === old && (!km || km === oldKhmer)) stop('same');
+        const parts = now.road.primaryStreetId == null ? 0 : state.all.filter((x) => x.primaryStreetId === now.road.primaryStreetId).length;
+        return {
+          ...now, ids: [segmentId], en, km, city, oldKm, title: ['nameAsk'], done: ['didName', { name: [en, km].filter(Boolean).join(' · ') }],
+          rows: [en !== old && [['nameEn'], old || ['noName'], en], km && km !== oldKhmer && [['nameKm'], oldKhmer || ['noName'], km], guess && city.name && [['rowCity'], ['notSet'], city.name]].filter(Boolean),
+          warn: [...now.warn, old && en !== old && ['warnRename', { old }], old && en !== old && parts > 1 && ['warnParts', { n: parts }], guess && city.name && ['warnCity', { city: city.name }]].filter(Boolean),
+          seen: [now.seen, en, km, city.id],
+        };
+      },
+      async ({ road, en, km, city, oldKm }) => {
+        const streetId = async (streetName) => ((await quietly(() => dm.Streets.getStreet({ cityId: city.id, streetName }), null)) || (await dm.Streets.addStreet({ cityId: city.id, streetName }))).id;
+        const before = road.alternateStreetIds || [];
+        const main = await streetId(en);
+        const alts = before.filter((id) => id !== main && !(km && id === oldKm));
+        if (km) {
+          const id = await streetId(km);
+          if (!alts.includes(id)) alts.push(id);
+        }
+        if (main === road.primaryStreetId && alts.length === before.length && alts.every((id) => before.includes(id))) stop('same');
+        await dm.Segments.updateAddress({ segmentId, addressData: { primaryStreetId: main, alternateStreetIds: alts } });
+        // Look again: a name that did not arrive, or one that went missing, takes the whole change back
+        const now = await dm.Segments.getById({ segmentId });
+        if (now.primaryStreetId !== main || !alts.every((id) => (now.alternateStreetIds || []).includes(id))) stop('notRight');
+        tick('name');
+      },
+    );
   }
 
   function renderCut(body, road) {
@@ -3699,7 +3523,7 @@ function startRoadCheck() {
 
   /* ---- Colors tab ---- */
   function renderColors(body) {
-    const names = ROAD_CHECK_TEXT[settings.lang].colors;
+    const names = TEXTS[settings.lang].colors;
     const option = (mode) =>
       el('button', { type: 'button', 'aria-pressed': String(settings.color === mode), onclick: () => { settings.color = mode; persist(); render(); schedule(0); } }, mode !== 'off' && el('span', { class: 'swatch', style: `background:${COLORS[mode === 'problems' ? 'high' : mode]}` }), names[mode]);
     body.append(el('p', { class: 'small', style: 'margin:0 0 10px' }, t('colorsIntro')), el('div', { class: 'list' }, COLOR_MODES.map(option)));
@@ -3777,8 +3601,10 @@ function startRoadCheck() {
         low > 0 && line(true, t('beforeLow', { n: low }), !high && button(t('look'), look)),
         line(!state.imperial, state.imperial ? t('beforeImperial') : t('beforeMetric'), state.imperial && button(t('toMetric'), toMetric)),
         left != null && line(left > 0, t('beforeLeft', { n: left }))),
-      !high && !state.imperial && left !== 0 ? el('p', { class: 'small' }, t('beforeReady')) : '',
     );
+    const mark = (id) => el('label', {}, el('input', { type: 'checkbox', 'data-k': `check-${id}`, checked: state.checks.has(id), onchange: (e) => { state.checks[e.target.checked ? 'add' : 'delete'](id); render(); } }), el('span', {}, words().checks[id]));
+    const ready = !high && !state.imperial && left !== 0 && CHECKS.every((x) => state.checks.has(x));
+    body.append(el('h3', {}, t('checksTitle')), el('p', { class: 'small', style: 'margin:0 0 4px' }, t('checksHint')), ...CHECKS.map(mark), el('p', { class: ready ? 'note' : 'small', role: 'status' }, t(ready ? 'beforeReady' : 'beforeNot')));
     renderNote(body);
   }
 
@@ -3786,7 +3612,7 @@ function startRoadCheck() {
     const made = [...touched].filter((id) => id < 0).length;
     const changed = touched.size - made;
     return ['en', 'km'].map((lang) => {
-      const text = ROAD_CHECK_TEXT[lang];
+      const text = TEXTS[lang];
       const list = [...state.sources].map((x) => text.noteSources[x]).join(', ');
       return [made && fill(text.noteNew, { n: made }), changed && fill(text.noteChanged, { n: changed }), list && fill(text.noteSource, { list })].filter(Boolean).join(lang === 'km' ? '។ ' : '. ');
     }).join('\n');
@@ -3803,8 +3629,56 @@ function startRoadCheck() {
     body.append(el('p', { class: 'small', style: 'margin:0 0 6px' }, t('noteHint')), el('div', { class: 'chips', style: 'margin-bottom:8px' }, Object.keys(words().noteSources).map(chip)), el('p', { class: 'quote' }, noteText()), copyButton, el('div', { style: 'height:14px' }));
   }
 
+  /* ---- a mistake of your own: tell the team soon ---- */
+  /** One change in plain words, in both languages. */
+  const logged = (x) => ({
+    at: x.at, lon: x.lon, lat: x.lat, ids: x.ids.filter((id) => id > 0),
+    ...Object.fromEntries(['km', 'en'].map((lang) => [lang, `${say(x.title, lang)} (${say(x.road, lang)}): ${x.rows.map(([label, old, now]) => `${say(label, lang)}: ${[say(old, lang), say(now, lang)].filter(Boolean).join(' → ')}`).join('; ')}`])),
+  });
+  const timeOf = (at, lang = settings.lang) => new Date(at).toLocaleString(lang === 'km' ? 'km-KH-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+  /** Both languages, because the person who can fix it may not read Khmer. */
+  function reportText(x) {
+    const wrong = RoadCheckCore.tidyName(state.reportWords);
+    const part = (lang) => [
+      TEXTS[lang].reportHello,
+      x.at ? fill(TEXTS[lang].reportChange, { what: x[lang], when: timeOf(x.at, lang) }) : fill(TEXTS[lang].reportRoad, { name: x[lang] || TEXTS[lang].noName }),
+      `${TEXTS[lang].reportWrong} ${wrong || '…'}`,
+    ].join('\n');
+    return `${part('en')}\n\n${part('km')}\n\n${linkFor(x)}`;
+  }
+
+  function renderReport(body) {
+    body.append(el('h3', { style: 'margin-top:14px;padding-top:12px;border-top:1px solid #e3e8ec' }, t('reportTitle')), el('p', { class: 'small', style: 'margin:0 0 6px' }, t('reportHint')));
+    const { road } = state;
+    const list = [...state.made.map(logged).reverse(), ...[...settings.log].reverse()].slice(0, 30).map((x) => [String(x.at), x]);
+    if (road && state.selected.length === 1) {
+      const [lon, lat] = RoadCheckCore.pointAlong(road.geometry.coordinates, 0.5);
+      list.unshift(['road', { lon, lat, ids: [road.id], km: state.address?.main, en: state.address?.main }]);
+    }
+    if (!list.length) return void body.append(el('div', { class: 'note' }, t('reportPick')));
+    const [key, item] = list.find(([k]) => k === state.reportOf) || list[0];
+    const preview = el('p', { class: 'quote' }, reportText(item));
+    const copyButton = button(t('reportCopy'), () => {
+      copyText(reportText(item), copyButton, 'reportCopy');
+      const once = key === 'road' ? `road-${road.id}` : key;
+      if (state.practice || state.reported.has(once)) return;
+      state.reported.add(once);
+      settings.work.reports += 1;
+      persist();
+    }, { class: 'main', 'data-k': 'report-copy' });
+    body.append(
+      el('select', { class: 'pickone', 'aria-label': t('reportWhich'), 'data-k': 'report-of', value: key, onchange: (e) => { state.reportOf = e.target.value; render(); } },
+        list.map(([k, x]) => el('option', { value: k }, k === 'road' ? `${t('thisRoad')}: ${x[settings.lang] || t('noName')}` : `${timeOf(x.at)} · ${x[settings.lang]}`))),
+      el('label', { class: 'fieldtext' }, el('span', {}, t('reportWrong')), el('input', { type: 'text', 'data-k': 'report-words', maxlength: 200, autocomplete: 'off', placeholder: t('reportExample'), value: state.reportWords, oninput: (e) => { state.reportWords = e.target.value; preview.textContent = reportText(item); } })),
+      preview,
+      el('div', { class: 'btns', style: 'align-items:center;margin-bottom:14px' }, copyButton, link(LINKS.forum, t('openForum'))),
+    );
+  }
+
   function renderReview(body) {
     renderBefore(body);
+    renderReport(body);
     body.append(el('h3', { style: 'margin-top:14px;padding-top:12px;border-top:1px solid #e3e8ec' }, t('waitingTitle')));
     if (state.user) {
       const n = sentCount();
@@ -3876,105 +3750,308 @@ function startRoadCheck() {
     return `${url}`;
   }
 
-  /* ---- changes: each one needs a press, and touches one road or one junction ---- */
+  /* ---- changes: each one is shown first, waits for a second press, and touches one road or one junction ---- */
+  const SAVE_SOON = 5; // unsaved edits before the panel reminds you to save
+  const SAVE_NOW = 10; // unsaved edits before its buttons wait until you have saved
+  const REASONS = ['chooseFirst', 'nameWrongEn', 'nameWrongKm', 'nameNeedEn', 'nameNoCity', 'cannotNone', 'same', 'cutNear', 'cutMiss', 'cutBusy', 'splitTwoWay', 'splitShort', 'splitBusy', 'splitLoad', 'splitLoop', 'bigRoad', 'noCount', 'saveFirst', 'saveFailed', 'broken', 'changedSince', 'notRight'];
+  const stop = (reason) => { throw new Error(reason); };
+  const refuse = (error) => toast(t(REASONS.includes(error?.message) ? error.message : 'cannot'));
   let changing = false;
-  async function change(what, action) {
-    if (changing) return;
+  let changedAt = 0;
+  let asked = 0;
+
+  /** A text from the table, a plain value, or two of them. Kept like this so that a report can be written in both languages. */
+  function say(x, lang = settings.lang) {
+    if (Array.isArray(x)) return fill(TEXTS[lang][x[0]], x[1] || {});
+    if (x && typeof x === 'object') return (x.arrow || x.both || []).map((y) => say(y, lang)).join(x.arrow ? ' → ' : ' / ');
+    return x == null ? '' : String(x);
+  }
+  const metres = (n) => ['metres', { n: Math.round(n) }];
+
+  const unsavedNow = async () => {
+    const n = await quietly(() => state.sdk.Editing.getUnsavedChangesCount(), null);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  /** The number of unsaved edits. Without it a change could not be taken back safely, so then there is no change. */
+  async function mayStart() {
+    if (state.broken) stop('broken');
+    if (state.saveFailed) stop('saveFailed');
+    const n = await unsavedNow();
+    if (n == null) stop('noCount');
+    if (n >= SAVE_NOW && (await quietly(() => state.sdk.Editing.isPracticeModeOn(), false)) !== true) stop('saveFirst');
+    return n;
+  }
+
+  /**
+   * Shows one change before it is made. The map stays as it is until the person presses the second button.
+   * @param look reads the road and returns {ids, title, done, header, rows, warn, seen, at, marks}. It throws a reason to refuse.
+   * @param action makes the change with what `look` returned, and may return the ids of the new roads
+   * @returns {Promise<boolean>} true when the change was made
+   */
+  async function propose(look, action) {
+    if (changing) return false;
+    state.ask?.close();
+    const mine = ++asked;
+    let plan;
+    try {
+      await mayStart();
+      plan = await look();
+    } catch (error) {
+      log('this change was not offered', error?.message);
+      refuse(error);
+      return false;
+    }
+    if (mine !== asked) return false;
+    return new Promise((resolve) => {
+      const ask = { ...plan };
+      const end = () => { if (state.ask === ask) state.ask = null; markMap([]); };
+      ask.close = () => { end(); resolve(false); render(); };
+      ask.go = async () => {
+        if (state.ask !== ask) return;
+        end();
+        resolve(await change(look, ask, action));
+      };
+      Object.assign(state, { ask, open: true, toast: null });
+      render();
+      root.querySelector('main').scrollTop = 0;
+      markMap(ask.marks || []);
+    });
+  }
+
+  async function change(look, plan, action) {
+    if (changing) return false;
     changing = true;
-    state.before = await quietly(() => state.sdk.Editing.getUnsavedChangesCount(), 0);
+    let before = null;
+    let began = false;
     let ok = false;
     try {
-      const label = await action();
+      before = await mayStart();
+      const now = await look();
+      if (JSON.stringify(now.seen) !== JSON.stringify(plan.seen)) stop('changedSince');
+      began = true;
+      const ids = (await action(now)) || plan.ids;
+      const after = await unsavedNow();
+      Object.assign(state, { before, unsaved: after, foreign: false, pending: after ?? state.pending });
+      state.made.push({ count: after, at: Date.now(), title: plan.title, road: plan.header[0], rows: plan.rows, ids: [...ids], lon: plan.at[0], lat: plan.at[1] });
       ok = true;
-      state.unsaved = await quietly(() => state.sdk.Editing.getUnsavedChangesCount(), null);
-      toast(t('done', { what: label || what }), true);
+      toast(t('done', { what: say(plan.done) }), after != null && after > before);
     } catch (error) {
       log('could not change the road', error);
-      // A change can take several steps. If one fails, take back the ones already made.
-      await backTo(state.before);
-      toast(t(REASONS.includes(error?.message) ? error.message : 'cannot'));
+      // A change can take several steps. If one fails, take back the ones already made, and look whether that worked
+      if (began && !((await backTo(before)) && (await looksLike(look, plan)))) state.broken = true;
+      if (state.broken) { state.toast = null; render(); } else refuse(error);
     } finally {
       changing = false;
+      changedAt = Date.now();
     }
     schedule(200);
     return ok;
   }
 
-  const REASONS = ['chooseFirst', 'nameWrongEn', 'nameWrongKm', 'nameNeedEn', 'nameNoCity', 'same', 'cutNear', 'cutMiss', 'splitTwoWay', 'splitShort', 'splitBusy', 'splitLoad', 'splitLoop'];
+  const looksLike = async (look, plan) => JSON.stringify((await quietly(look, null))?.seen) === JSON.stringify(plan.seen);
+
+  /** Undoes until the count is back. Stops when an undo changes nothing, so it can never eat older work. */
   async function backTo(count) {
     const { Editing } = state.sdk;
-    for (let i = 0; i < 40 && (await quietly(() => Editing.getUnsavedChangesCount(), count)) > count; i++) await quietly(() => Editing.undo(), null);
+    for (let i = 0; i < 40; i++) {
+      const now = await unsavedNow();
+      if (now == null || now < count) return false;
+      if (now === count) return true;
+      await quietly(() => Editing.undo(), null);
+      let next = await unsavedNow();
+      for (let j = 0; j < 5 && next === now; j++) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        next = await unsavedNow();
+      }
+      if (next == null || next >= now) return false;
+    }
+    return false;
+  }
+
+  /** Takes back this script's own last change, and only that. */
+  async function undoLast() {
+    if (changing) return;
+    const now = await unsavedNow();
+    if (now == null || now !== state.unsaved || state.foreign || !(state.before < now)) {
+      toast(t('undoOther'));
+      return;
+    }
+    changing = true;
+    if (await backTo(state.before)) toast(t('undone'));
+    else { state.broken = true; state.toast = null; render(); }
+    changing = false;
+    changedAt = Date.now();
+    state.unsaved = null;
+    await dropUndone();
+    schedule(200);
+  }
+
+  /** Changes that were taken back leave the list of changes. */
+  async function dropUndone() {
+    const now = await unsavedNow();
+    if (now != null) state.made = state.made.filter((x) => x.count == null || x.count <= now);
   }
 
   async function mayEdit(segmentId) {
     const { sdk } = state;
-    if (!(await sdk.Editing.isEditingAllowed()) || !(await sdk.DataModel.Segments.hasPermissions({ segmentId }))) throw new Error('not allowed');
+    if (!(await sdk.Editing.isEditingAllowed()) || !(await sdk.DataModel.Segments.hasPermissions({ segmentId }))) stop('not allowed');
   }
 
-  /** The city for a road with no address yet: its own, then a joined road's, then the area's. */
+  const lengthOf = (road) => RoadCheckCore.metresOf(road.geometry.coordinates);
+  const BIG = [3, 4, 6, 7]; // freeway, ramp, major and minor highway
+  const dayOf = (at, lang = settings.lang) => new Date(at).toLocaleDateString(lang === 'km' ? 'km-KH-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+
+  /** Who touched this road last, as far as the editor says. */
+  function lastEdit(road) {
+    const m = road.modificationData || {};
+    const [who, on] = m.updatedOn ? [m.updatedBy, m.updatedOn] : [m.createdBy, m.createdOn];
+    const at = Number(on) || Date.parse(on);
+    return who && at > 0 ? { who: String(who), at } : null;
+  }
+
+  /** The road as it is at this moment, with what a person should know before changing it. */
+  async function roadNow(segmentId) {
+    const { DataModel: dm } = state.sdk;
+    await mayEdit(segmentId);
+    const road = await dm.Segments.getById({ segmentId });
+    const address = await quietly(() => dm.Segments.getAddress({ segmentId }), null);
+    const names = [address?.street?.name, ...(address?.altStreets || []).map((x) => (x.street || x)?.name)].filter(Boolean);
+    const last = lastEdit(road);
+    const recent = last && last.who !== state.user?.userName && Date.now() - last.at < 7 * 86400000;
+    return {
+      road, address,
+      header: [names.join(' · ') || ['noName'], address?.city?.name, typeName(road.roadType), ['levelNow', { n: RoadCheckCore.lockOf(road) + 1 }], last && ['lastEdit', { who: last.who, date: dayOf(last.at) }]].filter(Boolean),
+      warn: [recent && ['warnRecent', { who: last.who, date: dayOf(last.at) }], BIG.includes(road.roadType) && ['warnBig']].filter(Boolean),
+      seen: ['id', 'geometry', 'fromNodeId', 'toNodeId', 'primaryStreetId', 'alternateStreetIds', 'roadType', 'fwdSpeedLimit', 'revSpeedLimit', 'isAtoB', 'isBtoA', 'isTwoWay', 'lockRank', 'hasClosures', 'hasRestrictions', 'hasHouseNumbers'].map((k) => road[k] ?? null).concat(road.flagAttributes?.unpaved === true),
+      at: RoadCheckCore.pointAlong(road.geometry.coordinates, 0.5),
+      marks: [{ type: 'Feature', id: 'road', geometry: road.geometry, properties: {} }],
+    };
+  }
+
+  /** The city for a road with no address yet: its own, then a joined road's, then the area's. The last two are guesses. */
   async function cityFor(segmentId) {
     const { DataModel: dm } = state.sdk;
     const own = await quietly(() => dm.Segments.getAddress({ segmentId }), null);
-    if (own?.city) return own.city;
+    if (own?.city) return { city: own.city, guess: false };
     const road = await dm.Segments.getById({ segmentId });
     for (const nodeId of [road.fromNodeId, road.toNodeId]) {
       const node = nodeId == null ? null : await quietly(() => dm.Nodes.getById({ nodeId }), null);
       for (const id of node?.connectedSegmentIds || []) {
         if (id === segmentId) continue;
         const near = await quietly(() => dm.Segments.getAddress({ segmentId: id }), null);
-        if (near?.city) return near.city;
+        if (near?.city) return { city: near.city, guess: true };
       }
     }
-    return quietly(() => dm.Cities.getTopCity(), null);
+    return { city: await quietly(() => dm.Cities.getTopCity(), null), guess: true };
   }
 
   function fixStreet(segmentId) {
-    return change('', async () => {
-      await mayEdit(segmentId);
-      const { DataModel: dm } = state.sdk;
-      const road = await dm.Segments.getById({ segmentId });
-      if (road.primaryStreetId != null) throw new Error('this road already has a street');
-      const city = await cityFor(segmentId);
-      if (!city) throw new Error('no city found');
-      const street = (await dm.Streets.getStreet({ cityId: city.id, streetName: '' })) || (await dm.Streets.addStreet({ cityId: city.id, streetName: '' }));
-      await dm.Segments.updateAddress({ segmentId, addressData: { primaryStreetId: street.id } });
-      tick('name');
-      return t('didNone', { city: city.name ? `, ${city.name}` : '' });
-    });
+    const { DataModel: dm } = state.sdk;
+    return propose(
+      async () => {
+        const now = await roadNow(segmentId);
+        if (now.road.primaryStreetId != null) stop('cannotNone');
+        const { city, guess } = await cityFor(segmentId);
+        if (!city) stop('nameNoCity');
+        return {
+          ...now, ids: [segmentId], city, title: ['noneTitle'], done: ['didNone', { city: city.name ? `, ${city.name}` : '' }],
+          rows: [[['rowStreet'], ['notSet'], 'None'], city.name && [['rowCity'], ['notSet'], city.name]].filter(Boolean),
+          warn: [...now.warn, ['warnNone'], guess && city.name && ['warnCity', { city: city.name }]].filter(Boolean), seen: [now.seen, city.id],
+        };
+      },
+      async ({ city }) => {
+        const street = (await quietly(() => dm.Streets.getStreet({ cityId: city.id, streetName: '' }), null)) || (await dm.Streets.addStreet({ cityId: city.id, streetName: '' }));
+        await dm.Segments.updateAddress({ segmentId, addressData: { primaryStreetId: street.id } });
+        if ((await dm.Segments.getById({ segmentId })).primaryStreetId !== street.id) stop('notRight');
+        tick('name');
+      },
+    );
   }
 
-  function fixTurns(nodeId) {
-    return change('', async () => {
-      const { sdk } = state;
-      if (!(await sdk.Editing.isEditingAllowed()) || !(await sdk.DataModel.Nodes.canEditTurns({ nodeId }))) throw new Error('not allowed');
-      if (!(await sdk.DataModel.Nodes.allowNodeTurns({ nodeId, allow: true }))) throw new Error('nothing changed');
-      return t('didTurns');
-    });
+  /* ---- turns ---- */
+  const plainTurn = (x) => !x.isPathTurn && !x.isJunctionBoxTurn && !x.isUTurn && x.fromSegmentId !== x.toSegmentId;
+  /** Can a car reach this junction along the road, and leave it along the road? */
+  const arrives = (r, n) => (r.toNodeId === n && !r.isBtoA) || (r.fromNodeId === n && !r.isAtoB);
+  const leaves = (r, n) => (r.fromNodeId === n && !r.isBtoA) || (r.toNodeId === n && !r.isAtoB);
+  const turnsAt = (nodeId) => state.sdk.DataModel.Turns.getTurnsThroughNode({ nodeId });
+
+  /** Opens the turns between one road and one junction, when all of them are off. The other roads there stay as they are. */
+  function fixTurns(nodeId, segmentId) {
+    const { DataModel: dm } = state.sdk;
+    return propose(
+      async () => {
+        const now = await roadNow(segmentId);
+        if (!(await dm.Nodes.canEditTurns({ nodeId }))) stop('not allowed');
+        const mine = (await turnsAt(nodeId)).filter((x) => plainTurn(x) && (x.fromSegmentId === segmentId || x.toSegmentId === segmentId));
+        const ids = [...new Set(mine.flatMap((x) => [x.fromSegmentId, x.toSegmentId]))];
+        const roads = new Map(await Promise.all(ids.map(async (id) => [id, await dm.Segments.getById({ segmentId: id })])));
+        const real = mine.filter((x) => arrives(roads.get(x.fromSegmentId), nodeId) && leaves(roads.get(x.toSegmentId), nodeId));
+        if (!real.length || real.some((x) => x.isAllowed)) stop('same');
+        const names = new Map(await Promise.all(ids.map(async (id) => [id, (await quietly(() => dm.Segments.getAddress({ segmentId: id }), null))?.street?.name || ['noName']])));
+        const node = await quietly(() => dm.Nodes.getById({ nodeId }), null);
+        return {
+          ...now, ids: [segmentId], turns: real, title: ['turnsTitle'], done: ['didTurns'], at: node?.geometry?.coordinates || now.at,
+          rows: real.map((x) => [{ arrow: [names.get(x.fromSegmentId), names.get(x.toSegmentId)] }, ['turnOff'], ['turnOn']]),
+          warn: [...now.warn, ['warnTurns']], seen: [now.seen, real.map((x) => x.id)],
+        };
+      },
+      async ({ turns }) => {
+        for (const x of turns) await dm.Turns.updateTurn({ turnId: x.id, isAllowed: true });
+        const now = await turnsAt(nodeId);
+        if (turns.some((x) => !now.find((y) => y.id === x.id)?.isAllowed)) stop('notRight');
+      },
+    );
   }
 
   /* ---- cutting ---- */
   const geoPoint = (coordinates) => ({ type: 'Point', coordinates });
+  const busy = (road) => road.hasClosures || road.hasRestrictions || road.hasHouseNumbers;
+  const KEPT = ['primaryStreetId', 'alternateStreetIds', 'roadType', 'fwdSpeedLimit', 'revSpeedLimit', 'isAtoB', 'isBtoA', 'isTwoWay', 'lockRank', 'elevationLevel'];
 
-  /** Cuts one road, and makes sure that cars can still drive straight on. */
-  async function cut(segmentId, point) {
-    const { DataModel: dm } = state.sdk;
-    const parts = await dm.Segments.splitSegment({ segmentId, splitPoint: geoPoint(point) });
-    const [a, b] = await Promise.all(parts.map((id) => dm.Segments.getById({ segmentId: id })));
-    const nodeId = [a.fromNodeId, a.toNodeId].find((id) => id != null && id < 0 && (id === b.fromNodeId || id === b.toNodeId));
-    if (nodeId != null) {
-      const turns = await quietly(() => dm.Turns.getTurnsThroughNode({ nodeId }), []);
-      const open = turns.filter((x) => !x.isUTurn && x.isAllowed).length;
-      if (turns.length && open < (a.isAtoB || a.isBtoA ? 1 : 2)) await quietly(() => dm.Nodes.allowNodeTurns({ nodeId, allow: true }), null);
+  const plainOf = (v) => JSON.stringify(Array.isArray(v) ? [...v].sort() : v ?? null);
+  const sameRoad = (a, b, keys) => keys.every((k) => plainOf(a[k]) === plainOf(b[k]));
+  /** The editor can take a moment to work out new turns, so look a few times before giving up. */
+  async function settled(isRight) {
+    for (let i = 0; i < 6; i++) {
+      if (await isRight()) return true;
+      await new Promise((resolve) => setTimeout(resolve, 60));
     }
-    return parts;
+    return false;
   }
 
-  let lastPreview = 0;
-  async function previewCut(place) {
-    if (!state.cutting || Date.now() - lastPreview < 50) return;
-    lastPreview = Date.now();
-    const hit = place && RoadCheckCore.cutAt(state.segments, [place.lon, place.lat]);
+  /** The turns between a road and one of its ends, as text to compare. `ids`: the road, or the parts it became. */
+  const turnsOf = async (nodeId, ids) =>
+    (await turnsAt(nodeId)).filter((x) => plainTurn(x) && ids.includes(x.fromSegmentId) !== ids.includes(x.toSegmentId))
+      .map((x) => `${ids.includes(x.fromSegmentId) ? '*' : x.fromSegmentId}>${ids.includes(x.toSegmentId) ? '*' : x.toSegmentId}:${x.isAllowed}:${x.restrictions?.length || 0}`).sort().join();
+
+  /** Cuts one road, then checks the result: two joined parts, nothing lost, straight on still open, old turns as they were. */
+  async function cut(road, point) {
+    const { DataModel: dm } = state.sdk;
+    const ends = road.fromNodeId === road.toNodeId ? [] : [road.fromNodeId, road.toNodeId].filter((x) => x != null);
+    const was = await Promise.all(ends.map((n) => turnsOf(n, [road.id])));
+    const ids = [...(await dm.Segments.splitSegment({ segmentId: road.id, splitPoint: geoPoint(point) }))];
+    if (ids.length !== 2) stop('notRight');
+    const parts = await Promise.all(ids.map((segmentId) => dm.Segments.getById({ segmentId })));
+    const [a, b] = parts;
+    const nodeId = [a.fromNodeId, a.toNodeId].find((id) => id != null && id !== road.fromNodeId && id !== road.toNodeId && (id === b.fromNodeId || id === b.toNodeId));
+    const long = lengthOf(road);
+    if (nodeId == null || Math.abs(lengthOf(a) + lengthOf(b) - long) > Math.max(1, long / 100)) stop('notRight');
+    if (parts.some((x) => !sameRoad(x, road, KEPT))) stop('notRight');
+    // Only straight on, from one part to the other. U-turns and every other turn stay as the editor made them
+    const straight = async () => (await turnsAt(nodeId)).filter((x) => plainTurn(x) && ids.includes(x.fromSegmentId) && ids.includes(x.toSegmentId) && arrives(parts[ids.indexOf(x.fromSegmentId)], nodeId) && leaves(parts[ids.indexOf(x.toSegmentId)], nodeId));
+    const wanted = road.isAtoB || road.isBtoA ? 1 : 2;
+    if (!(await settled(async () => (await straight()).length >= wanted))) stop('notRight');
+    for (const x of await straight()) if (!x.isAllowed) await dm.Turns.updateTurn({ turnId: x.id, isAllowed: true });
+    if (!(await settled(async () => (await straight()).filter((x) => x.isAllowed).length === wanted))) stop('notRight');
+    if (!(await settled(async () => (await Promise.all(ends.map((n) => turnsOf(n, ids)))).join('|') === was.join('|')))) stop('notRight');
+    return ids;
+  }
+
+  /** Draws the road or the cut that a question is about, in pink. */
+  async function markMap(features) {
     const { sdk } = state;
+    if (!state.cutLayer && !features.length) return;
     try {
       if (!state.cutLayer) {
         await sdk.Map.addLayer({
@@ -3984,10 +4061,19 @@ function startRoadCheck() {
         state.cutLayer = true;
       }
       await sdk.Map.removeAllFeaturesFromLayer({ layerName: CUT_LAYER });
-      if (hit && state.cutting) await sdk.Map.addFeaturesToLayer({ layerName: CUT_LAYER, features: [{ type: 'Feature', id: 'cut', geometry: { type: 'LineString', coordinates: hit.across }, properties: { near: hit.toEnd < 5 } }] });
+      if (features.length) await sdk.Map.addFeaturesToLayer({ layerName: CUT_LAYER, features });
     } catch (error) {
-      log('could not show the cut', error);
+      log('could not show it on the map', error);
     }
+  }
+  const cutLine = (hit) => ({ type: 'Feature', id: 'cut', geometry: { type: 'LineString', coordinates: hit.across }, properties: { near: hit.toEnd < 5 } });
+
+  let lastPreview = 0;
+  function previewCut(place) {
+    if (!state.cutting || state.ask || changing || Date.now() - lastPreview < 50) return;
+    lastPreview = Date.now();
+    const hit = place && RoadCheckCore.cutAt(state.segments, [place.lon, place.lat]);
+    markMap(hit ? [cutLine(hit)] : []);
   }
 
   async function startCutting() {
@@ -4003,139 +4089,189 @@ function startRoadCheck() {
       // Ends with an error when the person presses Esc
       const point = await quietly(() => sdk.Map.drawPoint({ snapTo: 'segment' }), null);
       if (!point) break;
-      const done = await change('', async () => {
-        const hit = RoadCheckCore.cutAt(await sdk.DataModel.Segments.getAll(), point.coordinates);
-        if (!hit) throw new Error('cutMiss');
-        if (hit.toEnd < 5) throw new Error('cutNear');
-        await mayEdit(hit.id);
-        await cut(hit.id, hit.point);
-        return t('didCut');
-      });
+      const done = await propose(
+        async () => {
+          const hit = RoadCheckCore.cutAt(await sdk.DataModel.Segments.getAll(), point.coordinates);
+          if (!hit) stop('cutMiss');
+          if (hit.toEnd < 5) stop('cutNear');
+          const now = await roadNow(hit.id);
+          if (busy(now.road)) stop('cutBusy');
+          const long = lengthOf(now.road);
+          return { ...now, ids: [hit.id], hit, title: ['cutAsk'], done: ['didCut'], rows: [[['rowLength'], metres(long), { both: [metres(hit.toEnd), metres(long - hit.toEnd)] }]], warn: [...now.warn, ['warnCut']], seen: [now.seen, hit.point], at: hit.point, marks: [cutLine(hit)] };
+        },
+        ({ road, hit }) => cut(road, hit.point),
+      );
       more = settings.stay && done;
     }
     state.cutting = false;
-    if (state.cutLayer) await quietly(() => sdk.Map.removeAllFeaturesFromLayer({ layerName: CUT_LAYER }), null);
+    if (!state.ask) markMap([]);
     render();
   }
 
   /** A loop needs 3 parts: one road gets two cuts, a pair of roads gets one. */
   function fixLoop(ids) {
-    return change('', async () => {
-      const { DataModel: dm } = state.sdk;
-      const roads = await Promise.all(ids.map((segmentId) => dm.Segments.getById({ segmentId })));
-      const long = roads.reduce((a, b) => (RoadCheckCore.metresOf(a.geometry.coordinates) >= RoadCheckCore.metresOf(b.geometry.coordinates) ? a : b));
-      const line = long.geometry.coordinates;
-      await mayEdit(long.id);
-      if (RoadCheckCore.metresOf(line) < (ids.length === 1 ? 15 : 10)) throw new Error('cutNear');
-      if (ids.length === 1) {
+    const { DataModel: dm } = state.sdk;
+    return propose(
+      async () => {
+        const roads = await Promise.all(ids.map((segmentId) => dm.Segments.getById({ segmentId })));
+        const now = await roadNow(roads.reduce((a, b) => (lengthOf(a) >= lengthOf(b) ? a : b)).id);
+        const long = lengthOf(now.road);
+        const n = ids.length === 1 ? 3 : 2;
+        if (busy(now.road)) stop('cutBusy');
+        if (long < n * 5) stop('cutNear');
+        return { ...now, ids: [now.road.id], title: ['loopTitle'], done: ['didLoop'], rows: [[['rowLength'], metres(long), { both: Array(n).fill(metres(long / n)) }]], seen: [now.seen, roads.map((x) => x.geometry)] };
+      },
+      async ({ road }) => {
+        const line = road.geometry.coordinates;
+        if (ids.length !== 1) return cut(road, RoadCheckCore.pointAlong(line, 0.5));
         const second = RoadCheckCore.pointAlong(line, 2 / 3);
-        const parts = await cut(long.id, RoadCheckCore.pointAlong(line, 1 / 3));
+        const parts = await cut(road, RoadCheckCore.pointAlong(line, 1 / 3));
         const rest = await Promise.all(parts.map((segmentId) => dm.Segments.getById({ segmentId })));
-        await cut(RoadCheckCore.cutAt(rest, second).id, second);
-      } else await cut(long.id, RoadCheckCore.pointAlong(line, 0.5));
-      return t('didLoop');
-    });
+        const hit = RoadCheckCore.cutAt(rest, second);
+        const made = await cut(rest.find((x) => x.id === hit.id), second);
+        return [...parts.filter((id) => id !== hit.id), ...made];
+      },
+    );
   }
 
   /* ---- one two-way road into two one-way roads ---- */
   function splitRoad(segmentId) {
-    return change('', async () => {
-      const { DataModel: dm } = state.sdk;
-      await mayEdit(segmentId);
-      const road = await dm.Segments.getById({ segmentId });
-      if (road.isAtoB || road.isBtoA || road.isTwoWay === false) throw new Error('splitTwoWay');
-      if (road.junctionId || road.fromNodeId === road.toNodeId) throw new Error('splitLoop');
-      if (road.hasClosures || road.hasRestrictions || road.hasHouseNumbers) throw new Error('splitBusy');
-      const country = await quietly(() => dm.Countries.getTopCountry(), null);
-      const line = road.geometry.coordinates;
-      const pair = RoadCheckCore.carriageways(line, settings.space, { rightHand: country?.isLeftHandTraffic !== true, join: settings.joinEnds });
-      if (!pair) throw new Error('splitShort');
+    const { DataModel: dm } = state.sdk;
+    const { space, joinEnds } = settings; // as they were when the person pressed the button
+    return propose(
+      async () => {
+        const now = await roadNow(segmentId);
+        const { road } = now;
+        if (road.isAtoB || road.isBtoA || road.isTwoWay === false) stop('splitTwoWay');
+        if (road.junctionId || road.fromNodeId === road.toNodeId) stop('splitLoop');
+        if (busy(road)) stop('splitBusy');
+        const country = await quietly(() => dm.Countries.getTopCountry(), null);
+        const line = road.geometry.coordinates;
+        const pair = RoadCheckCore.carriageways(line, space, { rightHand: country?.isLeftHandTraffic !== true, join: joinEnds });
+        if (!pair) stop('splitShort');
 
-      // Remember the roads and turns at both ends, to put the turns back afterwards
-      const A = { nodeId: road.fromNodeId, point: line[0] };
-      const B = { nodeId: road.toNodeId, point: line[line.length - 1] };
-      if (settings.joinEnds) {
-        for (const end of [A, B]) {
-          const node = await quietly(() => dm.Nodes.getById({ nodeId: end.nodeId }), null);
-          const near = node && (await Promise.all(node.connectedSegmentIds.map((id) => quietly(() => dm.Segments.getById({ segmentId: id }), null))));
-          const turns = near && near.every(Boolean) ? await quietly(() => dm.Turns.getTurnsThroughNode({ nodeId: end.nodeId }), null) : null;
-          if (!turns) throw new Error('splitLoad');
-          if (turns.some((x) => (x.fromSegmentId === segmentId || x.toSegmentId === segmentId) && x.restrictions?.length)) throw new Error('splitBusy');
-          end.others = node.connectedSegmentIds.filter((id) => id !== segmentId);
-          end.turns = turns;
+        // Remember the roads and turns at both ends, to put the turns back afterwards
+        const ends = [{ nodeId: road.fromNodeId, point: line[0] }, { nodeId: road.toNodeId, point: line[line.length - 1] }];
+        if (joinEnds) {
+          for (const end of ends) {
+            const node = await quietly(() => dm.Nodes.getById({ nodeId: end.nodeId }), null);
+            const near = node && (await Promise.all(node.connectedSegmentIds.map((id) => quietly(() => dm.Segments.getById({ segmentId: id }), null))));
+            const turns = near && near.every(Boolean) ? await quietly(() => turnsAt(end.nodeId), null) : null;
+            if (!turns) stop('splitLoad');
+            if (turns.some((x) => (x.fromSegmentId === segmentId || x.toSegmentId === segmentId) && x.restrictions?.length)) stop('splitBusy');
+            end.others = node.connectedSegmentIds.filter((id) => id !== segmentId);
+            // Only turns that a car can make: the road is two-way, so the other road decides
+            const other = new Map(near.map((x) => [x.id, x]));
+            end.turns = turns.filter((x) => !x.isPathTurn && !x.isJunctionBoxTurn && (x.fromSegmentId === segmentId || x.toSegmentId === segmentId) && arrives(other.get(x.fromSegmentId) || {}, end.nodeId) && leaves(other.get(x.toSegmentId) || {}, end.nodeId));
+          }
         }
-      }
-
-      // Cut the road in the middle, then stretch each half over the full length on its own side.
-      // The road's name, type and speeds stay on both.
-      const halves = await dm.Segments.splitSegment({ segmentId, splitPoint: geoPoint(RoadCheckCore.pointAlong(line, 0.5)) });
-      const first = await dm.Segments.getById({ segmentId: halves[0] });
-      const [there, back] = first.fromNodeId === A.nodeId ? halves : [halves[1], halves[0]];
-      await dm.Segments.updateSegment({ segmentId: there, geometry: { type: 'LineString', coordinates: pair.forward }, direction: 'A_TO_B' });
-      await dm.Segments.updateSegment({ segmentId: back, geometry: { type: 'LineString', coordinates: pair.back }, direction: 'B_TO_A' });
-      if (!settings.joinEnds) return t('didSplit');
-
-      await dm.Segments.connectSegments({ segmentIds: [there, B.others[0] ?? back], point: geoPoint(B.point) });
-      await dm.Segments.connectSegments({ segmentIds: [back, A.others[0] ?? there], point: geoPoint(A.point) });
-      // Two roads between the same two junctions confuse Waze, so the second one gets a junction in its middle
-      const parts = await cut(back, RoadCheckCore.pointAlong(pair.back, 0.5));
-      const nearA = await dm.Segments.getById({ segmentId: parts[0] });
-      const touchesA = (nearA.fromNodeId === A.nodeId || nearA.toNodeId === A.nodeId);
-      const [backAtA, backAtB] = touchesA ? parts : [parts[1], parts[0]];
-
-      // Turns as they were: cars arrive on one road now and leave on the other
-      for (const [end, arrive, leave] of [[A, backAtA, there], [B, there, backAtB]]) {
-        const now = await dm.Turns.getTurnsThroughNode({ nodeId: end.nodeId });
-        for (const old of end.turns) {
-          if (old.isPathTurn || old.isJunctionBoxTurn || (old.fromSegmentId !== segmentId && old.toSegmentId !== segmentId)) continue;
-          const from = old.fromSegmentId === segmentId ? arrive : old.fromSegmentId;
-          const to = old.toSegmentId === segmentId ? leave : old.toSegmentId;
-          const turn = now.find((x) => x.fromSegmentId === from && x.toSegmentId === to && !x.isPathTurn && !x.isJunctionBoxTurn);
-          if (turn && turn.isAllowed !== old.isAllowed) await dm.Turns.updateTurn({ turnId: turn.id, isAllowed: old.isAllowed });
+        return {
+          ...now, ids: [segmentId], pair, ends, title: ['splitTitle'], done: ['didSplit'],
+          rows: [[['rowDirection'], ['twoWay'], ['oneWays']], [['splitGap'], '', metres(space)], [['splitEnds'], '', [joinEnds ? 'endsJoin' : 'endsFree']]],
+          warn: [...now.warn, ['warnSplit'], !joinEnds && ['warnEnds']].filter(Boolean),
+          seen: [now.seen, ends.map((x) => (x.turns || []).map((y) => `${y.id}:${y.isAllowed}`))],
+          marks: [pair.forward, pair.back].map((coordinates, i) => ({ type: 'Feature', id: `split-${i}`, geometry: { type: 'LineString', coordinates }, properties: {} })),
+        };
+      },
+      async ({ road, pair, ends: [A, B] }) => {
+        // Cut the road in the middle, then stretch each half over the full length on its own side.
+        // The road's name, type and speeds stay on both.
+        const halves = await dm.Segments.splitSegment({ segmentId, splitPoint: geoPoint(RoadCheckCore.pointAlong(road.geometry.coordinates, 0.5)) });
+        const first = await dm.Segments.getById({ segmentId: halves[0] });
+        const [there, back] = first.fromNodeId === A.nodeId ? halves : [halves[1], halves[0]];
+        await dm.Segments.updateSegment({ segmentId: there, geometry: { type: 'LineString', coordinates: pair.forward }, direction: 'A_TO_B' });
+        await dm.Segments.updateSegment({ segmentId: back, geometry: { type: 'LineString', coordinates: pair.back }, direction: 'B_TO_A' });
+        const oneWay = async (id, key) => {
+          const x = await dm.Segments.getById({ segmentId: id });
+          if (x[key] !== true || !sameRoad(x, road, KEPT.slice(0, 3))) stop('notRight');
+          return x;
+        };
+        if (!joinEnds) {
+          await oneWay(there, 'isAtoB');
+          await oneWay(back, 'isBtoA');
+          return [there, back];
         }
-      }
-      return t('didSplit');
-    });
+
+        await dm.Segments.connectSegments({ segmentIds: [there, B.others[0] ?? back], point: geoPoint(B.point) });
+        await dm.Segments.connectSegments({ segmentIds: [back, A.others[0] ?? there], point: geoPoint(A.point) });
+        // Two roads between the same two junctions confuse Waze, so the second one gets a junction in its middle
+        const parts = await cut(await dm.Segments.getById({ segmentId: back }), RoadCheckCore.pointAlong(pair.back, 0.5));
+        const nearA = await dm.Segments.getById({ segmentId: parts[0] });
+        const touchesA = nearA.fromNodeId === A.nodeId || nearA.toNodeId === A.nodeId;
+        const [backAtA, backAtB] = touchesA ? parts : [parts[1], parts[0]];
+
+        // Turns as they were: cars arrive on one road now and leave on the other
+        const wanted = [];
+        for (const [end, arrive, leave] of [[A, backAtA, there], [B, there, backAtB]]) {
+          const now = await turnsAt(end.nodeId);
+          for (const old of end.turns) {
+            const from = old.fromSegmentId === segmentId ? arrive : old.fromSegmentId;
+            const to = old.toSegmentId === segmentId ? leave : old.toSegmentId;
+            const turn = now.find((x) => x.fromSegmentId === from && x.toSegmentId === to && !x.isPathTurn && !x.isJunctionBoxTurn);
+            if (!turn && old.isAllowed) stop('notRight');
+            if (!turn) continue;
+            wanted.push([end.nodeId, turn.id, old.isAllowed]);
+            if (turn.isAllowed !== old.isAllowed) await dm.Turns.updateTurn({ turnId: turn.id, isAllowed: old.isAllowed });
+          }
+        }
+        // Look at the result: right directions, joined at both ends, turns as before
+        const [one, two, three] = [await oneWay(there, 'isAtoB'), await oneWay(backAtA, 'isBtoA'), await oneWay(backAtB, 'isBtoA')];
+        if (one.fromNodeId !== A.nodeId || one.toNodeId !== B.nodeId || ![two.fromNodeId, two.toNodeId].includes(A.nodeId) || ![three.fromNodeId, three.toNodeId].includes(B.nodeId)) stop('notRight');
+        const all = [...(await turnsAt(A.nodeId)), ...(await turnsAt(B.nodeId))];
+        if (wanted.some(([, id, isAllowed]) => all.find((x) => x.id === id)?.isAllowed !== isAllowed)) stop('notRight');
+        return [there, backAtA, backAtB];
+      },
+    );
   }
 
-  function applyDraft(d) {
+  /** The speed of a road, for one direction or both. */
+  const speedOf = (road) => {
+    const one = (v) => (v == null ? ['noSpeed'] : `${v} km/h`);
+    if (road.isAtoB) return one(road.fwdSpeedLimit);
+    if (road.isBtoA) return one(road.revSpeedLimit);
+    return (road.fwdSpeedLimit ?? null) === (road.revSpeedLimit ?? null) ? one(road.fwdSpeedLimit) : { both: [one(road.fwdSpeedLimit), one(road.revSpeedLimit)] };
+  };
+
+  function applyDraft(draft) {
+    const d = { ...draft };
     const label = draftLabel(d);
     if (!label) {
       toast(t('chooseFirst'));
       return null;
     }
-    return change(label, async () => {
-      const segmentId = state.selected.length === 1 ? state.selected[0] : null;
-      if (segmentId == null) throw new Error('select one road');
-      await mayEdit(segmentId);
-      const road = await state.sdk.DataModel.Segments.getById({ segmentId });
-      // The editor refuses an update that changes nothing, so send only what differs
-      const update = {};
-      if (d.type && d.type !== road.roadType) update.roadType = d.type;
-      if (d.unpaved != null && d.unpaved !== (road.flagAttributes?.unpaved === true)) update.flagAttributes = { unpaved: d.unpaved };
-      if (d.speed) {
-        const value = d.speed === 'none' ? null : d.speed;
-        if (!road.isBtoA && (road.fwdSpeedLimit ?? null) !== value) update.fwdSpeedLimit = value;
-        if (!road.isAtoB && (road.revSpeedLimit ?? null) !== value) update.revSpeedLimit = value;
-      }
-      if (!Object.keys(update).length) throw new Error('same');
-      await state.sdk.DataModel.Segments.updateSegment({ segmentId, ...update });
-    });
-  }
-
-  async function undoLast() {
-    try {
-      // Undo only this script's own change: if you edited something since, use Ctrl+Z instead
-      if ((await state.sdk.Editing.getUnsavedChangesCount()) !== state.unsaved) {
-        toast(t('undoOther'));
-        return;
-      }
-      await backTo(state.before);
-      toast(t('undone'));
-    } catch (error) {
-      log('could not undo', error);
-    }
-    schedule(200);
+    const segmentId = state.selected.length === 1 ? state.selected[0] : null;
+    const { Segments } = state.sdk.DataModel;
+    return propose(
+      async () => {
+        if (segmentId == null) stop('select one road');
+        const now = await roadNow(segmentId);
+        const { road } = now;
+        // The editor refuses an update that changes nothing, so send only what differs
+        const update = {};
+        if (d.type && d.type !== road.roadType) update.roadType = d.type;
+        if (update.roadType && !ROAD_TYPES.includes(road.roadType)) stop('bigRoad');
+        const unpaved = road.flagAttributes?.unpaved === true;
+        if (d.unpaved != null && d.unpaved !== unpaved) update.flagAttributes = { unpaved: d.unpaved };
+        if (d.speed) {
+          const value = d.speed === 'none' ? null : d.speed;
+          if (!road.isBtoA && (road.fwdSpeedLimit ?? null) !== value) update.fwdSpeedLimit = value;
+          if (!road.isAtoB && (road.revSpeedLimit ?? null) !== value) update.revSpeedLimit = value;
+        }
+        if (!Object.keys(update).length) stop('same');
+        const speeds = 'fwdSpeedLimit' in update || 'revSpeedLimit' in update;
+        return {
+          ...now, ids: [segmentId], update, title: ['setupAsk'], done: label,
+          rows: [update.roadType && [['roadType'], typeName(road.roadType), typeName(update.roadType)], speeds && [['speed'], speedOf(road), speedOf({ ...road, ...update })], update.flagAttributes && [['surface'], [unpaved ? 'unpaved' : 'paved'], [d.unpaved ? 'unpaved' : 'paved']]].filter(Boolean),
+          warn: [...now.warn, speeds && ['warnSpeed']].filter(Boolean),
+        };
+      },
+      async ({ update }) => {
+        await Segments.updateSegment({ segmentId, ...update });
+        const now = await Segments.getById({ segmentId });
+        const { flagAttributes, ...rest } = update;
+        if (Object.entries(rest).some(([k, v]) => (now[k] ?? null) !== v) || (flagAttributes && (now.flagAttributes?.unpaved === true) !== flagAttributes.unpaved)) stop('notRight');
+      },
+    );
   }
 
   async function readSelection() {
@@ -4167,7 +4303,11 @@ function startRoadCheck() {
         }
       }
     }
+    // What was chosen or asked for one road must not land on another
+    if (road && state.lastRoad !== null && state.lastRoad !== road.id) state.draft = {};
+    if (road) state.lastRoad = road.id;
     Object.assign(state, { selected: ids, road, address, form, near });
+    if (ids.length && state.ask && !ids.some((id) => state.ask.ids.includes(id))) state.ask.close();
     if (road && !settings.path.select) tick('select');
     if (state.open && state.tab === 'road') render();
   }
@@ -4301,7 +4441,7 @@ function startRoadCheck() {
 
       state.all = segments;
       state.practice = (await quietly(() => sdk.Editing.isPracticeModeOn(), false)) === true;
-      state.pending = await quietly(() => sdk.Editing.getUnsavedChangesCount(), 0);
+      state.pending = (await unsavedNow()) ?? 0;
       if (state.practice) tick('practice');
       if (!state.imperial) tick('units');
       if (state.user?.userName !== state.profileOf) {
@@ -4357,6 +4497,8 @@ function startRoadCheck() {
       }
     };
     on('wme-after-edit', async (payload) => {
+      state.checks.clear(); // a new edit needs a new look
+      if (!changing && Date.now() - changedAt > 400) state.foreign = true;
       for (const item of payload?.affectedObjects || []) {
         if (item.objectType === 'segment') {
           edited.add(item.objectId);
@@ -4370,22 +4512,32 @@ function startRoadCheck() {
       }
       schedule();
     });
-    on('wme-after-undo', () => schedule());
+    on('wme-after-undo', () => {
+      state.checks.clear();
+      if (!changing) dropUndone();
+      schedule();
+    });
     on('wme-no-edits', () => {
       // The editor also says this after a save, so leave a moment for the count
       setTimeout(async () => {
-        if (await quietly(() => sdk.Editing.getUnsavedChangesCount(), 0)) return;
+        if ((await unsavedNow()) !== 0) return;
         edited.clear();
         touched.clear();
+        Object.assign(state, { broken: false, saveFailed: false, unsaved: null, pending: 0 });
+        render();
         schedule();
       }, 400);
     });
     on('wme-save-finished', (payload) => {
+      state.ask?.close();
       if (payload?.success) {
         countSaved();
         edited.clear();
         state.sources.clear();
-      }
+        Object.assign(state, { unsaved: null, saveFailed: false, pending: 0 });
+      } else Object.assign(state, { saveFailed: true, open: true, toast: null });
+      state.checks.clear();
+      render();
       schedule(800);
     });
     on('wme-map-data-loaded', () => schedule());
@@ -4406,27 +4558,65 @@ function startRoadCheck() {
     for (const name of ['wme-logged-in', 'wme-logged-out', 'wme-user-settings-changed']) on(name, () => schedule());
   }
 
-  /* ---- keyboard: Alt+K, Alt+J, Alt+C and Alt+N, listed in the editor's own shortcut window ---- */
+  /* ---- keyboard: Alt+K, Alt+J, Alt+C and Alt+N, listed in the editor's own shortcut window. Alt is Option on a Mac ---- */
+  const KEYS = [];
   async function addKeys() {
     const { Shortcuts } = state.sdk;
-    const add = async (shortcutId, keys, description, callback) => {
+    const add = async (shortcutId, shown, letter, shift, description, run) => {
+      const keys = `A${shift ? 'S' : ''}+${letter}`;
+      const key = { shortcutId, keys, letter, shift, run, ours: false, firedAt: 0, madeUpAt: 0 };
       try {
-        const taken = await Shortcuts.areShortcutKeysInUse({ shortcutKeys: keys });
-        await Shortcuts.createShortcut({ shortcutId, shortcutKeys: taken ? null : keys, description, callback });
+        key.ours = !(await Shortcuts.areShortcutKeysInUse({ shortcutKeys: keys }));
+        await Shortcuts.createShortcut({
+          shortcutId, shortcutKeys: key.ours ? keys : null, description,
+          callback: () => {
+            key.firedAt = Date.now();
+            if (Date.now() - key.madeUpAt > 700) run(); // not a second time for the same press
+          },
+        });
+        if (!key.ours) state.taken.push(shown);
+        KEYS.push(key);
       } catch (error) {
         log(`no shortcut ${keys}`, error);
+        state.taken.push(shown);
       }
     };
-    await add('road-check-open', 'A+k', `Road Check: ${t('keyOpen')}`, () => { state.open = !state.open; render(); });
-    await add('road-check-next', 'A+j', `Road Check: ${t('keyNext')}`, () => step(1));
-    await add('road-check-back', 'AS+j', `Road Check: ${t('keyBack')}`, () => step(-1));
-    await add('road-check-cut', 'A+c', `Road Check: ${t('keyCut')}`, startCutting);
-    await add('road-check-none', 'A+n', `Road Check: ${t('keyNone')}`, async () => {
+    await add('road-check-open', 'Alt + K', 'k', false, `Road Check: ${t('keyOpen')}`, () => { state.open = !state.open; render(); });
+    await add('road-check-next', 'Alt + J', 'j', false, `Road Check: ${t('keyNext')}`, () => step(1));
+    await add('road-check-back', 'Alt + Shift + J', 'j', true, `Road Check: ${t('keyBack')}`, () => step(-1));
+    await add('road-check-cut', 'Alt + C', 'c', false, `Road Check: ${t('keyCut')}`, startCutting);
+    await add('road-check-none', 'Alt + N', 'n', false, `Road Check: ${t('keyNone')}`, async () => {
       await readSelection();
       state.open = true;
       if (state.road && state.road.primaryStreetId == null) fixStreet(state.road.id);
       else toast(state.road ? t('cannotNone') : t('roadPick'));
     });
+    if (IS_MAC) window.addEventListener('keydown', macKey, true);
+  }
+
+  /**
+   * On a Mac, Option + K types a sign such as "˚" instead of "k", so the editor may not know the key.
+   * This listens for the place of the key. When the editor has already answered, it does nothing.
+   */
+  function macKey(event) {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.repeat) return;
+    const key = KEYS.find((x) => x.ours && event.code === `Key${x.letter.toUpperCase()}` && event.shiftKey === x.shift);
+    if (!key) return;
+    const [at] = event.composedPath();
+    const typing = at?.isContentEditable || /^(SELECT|TEXTAREA)$/.test(at?.tagName) || (at?.tagName === 'INPUT' && !/checkbox|radio|button/.test(at.type));
+    if (typing && !(root.contains(at) && /[kj]/.test(key.letter))) return;
+    if (typing) event.preventDefault(); // no "˚" in the box
+    const pressed = Date.now();
+    setTimeout(async () => {
+      if (key.firedAt >= pressed) return;
+      // Someone who chose other keys in the editor's shortcut window means those
+      const now = (await quietly(() => state.sdk.Shortcuts.getAllShortcuts(), [])).find((x) => x?.shortcutId === key.shortcutId);
+      const known = [key.keys, `${key.shift ? 6 : 4},${key.letter.toUpperCase().charCodeAt(0)}`].map((x) => x.toLowerCase());
+      if (now && !known.includes(String(now.shortcutKeys).toLowerCase())) return;
+      if (key.firedAt >= pressed) return;
+      key.madeUpAt = Date.now();
+      key.run();
+    }, 80);
   }
 
   /* ---- the editor's own Scripts tab: a short pointer to the panel ---- */
