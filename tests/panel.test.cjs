@@ -8,8 +8,10 @@ const { JSDOM } = require('jsdom');
 const mock = require('./mock-editor.cjs');
 
 const code = fs.readFileSync(path.join(__dirname, '..', 'road-check.user.js'), 'utf8');
+const { merge } = require('../waiting/put-schools-back.cjs');
 const { ROAD_CHECK_TEXT: TEXT } = require('../road-check.user.js');
 const STORE = 'road-check-km:v1';
+const withSchools = merge(code); // the Schools tab waits outside the script, and must still work when it comes back
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function open(options = {}) {
@@ -17,6 +19,7 @@ async function open(options = {}) {
   const { window } = dom;
   const editor = mock.create(options);
   if (options.saved) window.localStorage.setItem(STORE, JSON.stringify(options.saved));
+  for (const [key, value] of [['platform', options.mac ? 'MacIntel' : 'Win32'], ['userAgentData', { platform: options.mac ? 'macOS' : 'Windows' }]]) Object.defineProperty(window.navigator, key, { value, configurable: true });
   const copied = [];
   Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async (x) => { copied.push(x); } } });
   const requests = [];
@@ -27,7 +30,7 @@ async function open(options = {}) {
   window.console.info = (...a) => { if (a[2] instanceof Error || String(a[1]).startsWith('could not') || String(a[1]).startsWith('check failed')) errors.push(a.slice(1).join(' ')); };
   window.SDK_INITIALIZED = Promise.resolve();
   window.getWmeSdk = () => editor.sdk;
-  window.eval(code);
+  window.eval(options.schools ? withSchools : code);
   const root = window.document.querySelector('#road-check-host').shadowRoot.querySelector('.root');
   const ui = {
     dom, window, editor, root, copied, requests, errors,
@@ -42,6 +45,10 @@ async function open(options = {}) {
       b.click();
       await wait(ms);
     },
+    /** The second press, on the question that shows the change. */
+    go: (ms = 120) => ui.press(root.querySelector('[data-k="ask-go"]'), ms),
+    asks: () => !!root.querySelector('.ask'),
+    edits: () => editor.calls.filter((c) => !['setMapCenter', 'undo'].includes(Array.isArray(c) ? c[0] : c)),
     tab: (id) => ui.press(root.querySelector(`[data-k="tab-${id}"]`)),
     type: async (key, value) => {
       const input = root.querySelector(`[data-k="${key}"]`);
@@ -62,7 +69,7 @@ async function open(options = {}) {
   }
   return ui;
 }
-const en = (more = {}) => ({ lang: 'en', scope: 'all', news: 4.3, startHide: true, ...more });
+const en = (more = {}) => ({ lang: 'en', scope: 'all', news: 4.4, startHide: true, ...more });
 const E = TEXT.en;
 
 test('every text, button name and lesson exists in both languages', () => {
@@ -87,7 +94,7 @@ test('no page shows a missing text, in either language', async () => {
     const ui = await open({ saved: en({ lang }), rank: 1 });
     ui.editor.select(3);
     await wait(40);
-    for (const id of ['check', 'road', 'list', 'schools', 'colors', 'review', 'guide']) {
+    for (const id of ['check', 'road', 'list', 'colors', 'review', 'guide']) {
       await ui.tab(id);
       assert.doesNotMatch(ui.text(), /undefined|\[object|\{\w+\}|NaN/, `${lang} ${id}`);
     }
@@ -108,7 +115,7 @@ test('settings from version 2.0.2 and 3.0.0 carry over, with a short note on wha
   await ui.press(E.newsOk);
   const now = ui.store();
   for (const [k, v] of Object.entries(old)) if (k !== 'sent') assert.deepEqual(now[k], v, k);
-  assert.equal(now.news, 4.3);
+  assert.equal(now.news, 4.4);
   assert.doesNotMatch(ui.text(), /New in version 4/);
 });
 
@@ -168,6 +175,8 @@ test('naming one road: English as the main name, Khmer as the alternate, other a
   assert.equal(ui.root.querySelector('[data-k="name-km"]').value, 'ផ្លូវ ៦៣');
   await ui.press('ផ្លូវលេខ ៦៣');
   await ui.press(E.nameApply, 80);
+  assert.equal(ui.edits().length, 0, 'the first press only shows the change');
+  await ui.go();
   const { segments, streets } = ui.editor.db();
   const road = segments.find((s) => s.id === 4);
   const name = (id) => streets.find((x) => x.id === id).name;
@@ -190,6 +199,7 @@ test('naming keeps an alternate name in another language, and reuses a street th
   await ui.type('name-en', '  Street   271 ');
   await ui.type('name-km', 'ផ្លូវលេខ\u200b ២៧១');
   await ui.press(E.nameApply, 80);
+  await ui.go();
   const road = ui.editor.db().segments.find((s) => s.id === 5);
   assert.equal(road.primaryStreetId, 2);
   assert.deepEqual(road.alternateStreetIds, [7, 3]);
@@ -290,14 +300,16 @@ test('my work counts what you saved, and nothing from practice mode', async () =
     await ui.tab('road');
     await wait(40);
     await ui.type('name-en', 'Street 9');
-    await ui.press(E.nameApply, 700);
+    await ui.press(E.nameApply, 80);
+    await ui.go(700);
     ui.editor.saved();
     await wait(30);
     assert.equal(ui.store().work?.total || 0, practice ? 0 : 1);
     assert.equal(ui.store().path.save === true, !practice);
     assert.equal(ui.store().path.practice === true, practice);
     await ui.tab('guide');
-    assert.match(ui.text(), practice ? new RegExp(E.workNone) : /1Total/);
+    assert.match(ui.text(), practice ? new RegExp(E.workNone) : /Roads saved with this script on: 1\./);
+    assert.doesNotMatch(ui.text(), /goal|days in a row/i);
   }
 });
 
@@ -331,12 +343,15 @@ test('the list keeps only your own roads, while the colors still show the others
   assert.ok(ui.editor.layers['Road Check colors'].length >= 4);
 });
 
-test('cut, split and loop still work, each on one road, and undo takes them back', async () => {
+test('a split without joined ends makes two one-way roads, and undo takes them back', async () => {
   const ui = await open({ saved: en({ joinEnds: false }), rank: 5 });
   ui.editor.select(1);
   await ui.tab('road');
   await wait(40);
   await ui.press(E.splitGo, 100);
+  assert.match(ui.text(), new RegExp(E.warnEnds.slice(0, 30)));
+  assert.equal(ui.editor.db().segments.length, 6);
+  await ui.go();
   assert.match(ui.text(), /split into two one-way roads/);
   assert.equal(ui.editor.db().segments.length, 7);
   await ui.press(E.undo, 100);
@@ -359,7 +374,7 @@ test('text size and language are kept', async () => {
 test('the promises: no saving, no deleting, no network, no change without a press', async () => {
   const ui = await open({ saved: en(), rank: 5 });
   ui.editor.select(4);
-  for (const id of ['road', 'schools', 'colors', 'review', 'guide', 'check']) await ui.tab(id);
+  for (const id of ['road', 'list', 'colors', 'review', 'guide', 'check']) await ui.tab(id);
   for (let i = 0; i < 4; i++) await ui.press(E.goNext);
   assert.equal(ui.editor.calls.filter(([c]) => c !== 'setMapCenter').length, 0);
   assert.deepEqual(ui.requests, []);
@@ -380,7 +395,7 @@ const FIRST = '17071002901'; // Puok High School, the first one in the list
 const place = (lon, lat, extra) => ({ geometry: { type: 'Point', coordinates: [lon, lat] }, ...extra });
 
 test('schools: one at a time, with what Waze already has, and only reading', async () => {
-  const ui = await open({ saved: en(), follow: true, venues: [place(103.7399, 13.4357, { name: 'Puok School', categories: ['SCHOOL'] })], hazards: [place(103.74, 13.4358, { type: 'SCHOOL_ZONE', speedLimit: 30 })] });
+  const ui = await open({ schools: true, saved: en(), follow: true, venues: [place(103.7399, 13.4357, { name: 'Puok School', categories: ['SCHOOL'] })], hazards: [place(103.74, 13.4358, { type: 'SCHOOL_ZONE', speedLimit: 30 })] });
   await ui.tab('schools');
   assert.match(ui.text(), /doesn’t say there is a school zone/);
   assert.match(ui.text(), /OpenStreetMap contributors/);
@@ -401,7 +416,7 @@ test('schools: one at a time, with what Waze already has, and only reading', asy
 });
 
 test('schools: a request needs a sign, its speed and a place chosen on the map', async () => {
-  const ui = await open({ saved: en(), follow: true });
+  const ui = await open({ schools: true, saved: en(), follow: true });
   const k = (id) => ui.root.querySelector(`[data-k="sc-${id}"]`);
   await ui.tab('schools');
   await ui.press(k('next'), 80);
@@ -434,7 +449,7 @@ test('schools: a request needs a sign, its speed and a place chosen on the map',
 });
 
 test('schools: filters, search and nearest first; a checked one leaves the unchecked list', async () => {
-  const ui = await open({ saved: en(), follow: true });
+  const ui = await open({ schools: true, saved: en(), follow: true });
   const k = (id) => ui.root.querySelector(`[data-k="sc-${id}"]`);
   await ui.tab('schools');
   k('road').value = '21A';
@@ -465,7 +480,7 @@ test('schools: filters, search and nearest first; a checked one leaves the unche
 });
 
 test('schools: the map shows them only when asked, and a dot opens its card', async () => {
-  const ui = await open({ saved: en(), follow: true, panel: false });
+  const ui = await open({ schools: true, saved: en(), follow: true, panel: false });
   const dots = () => ui.editor.layers['Road Check schools'] || [];
   assert.equal(dots().length, 0);
   assert.deepEqual(ui.editor.boxes, { [E.scLayer]: false });
@@ -486,7 +501,7 @@ test('schools: the map shows them only when asked, and a dot opens its card', as
 
 test('schools: broken answers from storage are dropped, good ones stay', async () => {
   const good = { sign: 'y', speed: 30, spot: [103.7, 13.4], done: false, note: 'ok' };
-  const ui = await open({ saved: en({ schools: { [FIRST]: good, nosuch: good, 12010816901: 'x', 21090121004: { sign: 'q', speed: 999, spot: ['a', 1], done: 1, note: 5 } }, scRoad: 'zz', scProvince: 7 }) });
+  const ui = await open({ schools: true, saved: en({ schools: { [FIRST]: good, nosuch: good, 12010816901: 'x', 21090121004: { sign: 'q', speed: 999, spot: ['a', 1], done: 1, note: 5 } }, scRoad: 'zz', scProvince: 7 }) });
   await ui.tab('schools');
   ui.root.querySelector('[data-k="sc-todo"]').click();
   await wait(20);
@@ -498,7 +513,7 @@ test('schools: broken answers from storage are dropped, good ones stay', async (
 });
 
 test('Phnom Penh: claims stay apart, each direction has its own record, and a picture is never a request', async () => {
-  const ui = await open({ saved: en(), follow: true });
+  const ui = await open({ schools: true, saved: en(), follow: true });
   const k = (id) => ui.root.querySelector(`[data-k="${id}"]`);
   const go = (lon, lat) => ui.editor.sdk.Map.setMapCenter({ lonLat: { lon, lat }, zoomLevel: 18 });
   await ui.tab('schools');
@@ -554,7 +569,7 @@ test('Phnom Penh: claims stay apart, each direction has its own record, and a pi
 test('Phnom Penh: broken records are dropped, good ones stay, and all five show in both languages', async () => {
   const good = { ev: 's', day: '2026-12-28', proof: '', sign: 'y', speed: 30, hours: '', start: [104.93, 11.51], end: 'x' };
   for (const lang of ['km', 'en']) {
-    const ui = await open({ saved: en({ lang, zones: { angre: { a: good, b: { ev: 'zz' }, note: 5 }, nosuch: { a: good }, viet: 'x' } }), follow: true });
+    const ui = await open({ schools: true, saved: en({ lang, zones: { angre: { a: good, b: { ev: 'zz' }, note: 5 }, nosuch: { a: good }, viet: 'x' } }), follow: true });
     await ui.tab('schools');
     await ui.press(ui.root.querySelector('[data-k="sc-five"]'));
     for (let i = 0; i < 5; i++) {
@@ -611,4 +626,440 @@ test('a pasted list is checked one by one, is kept in the browser, and changes n
   assert.ok(ui.editor.calls.every(([m]) => !/^(update|add|delete)/.test(m)), 'no edits');
   assert.deepEqual(ui.requests, []);
   assert.deepEqual(ui.errors, []);
+});
+
+/* ---- 4.4: what keeps the map safe ---- */
+const edit = (id, x) => [{ id, fromNodeId: id * 100 - 1, toNodeId: id * 100 - 2, geometry: { type: 'LineString', coordinates: [mock.at(-300, id * 9), mock.at(-300, id * 9 + 60)] }, ...x }, [{ id: id * 100 - 1, geometry: { coordinates: mock.at(-300, id * 9) }, connectedSegmentIds: [] }, { id: id * 100 - 2, geometry: { coordinates: mock.at(-300, id * 9 + 60) }, connectedSegmentIds: [] }]];
+/** Some edits that the person made by hand. */
+const byHand = async (ui, n, from = 50) => { for (let i = 0; i < n; i++) ui.editor.addRoad(...edit(-(from + i))); await wait(700); };
+const choose = async (ui, id) => { ui.editor.select(id); await ui.tab('road'); await wait(60); };
+const askName = async (ui, id = 5, name = 'Street 9') => { await choose(ui, id); await ui.type('name-en', name); await ui.press(E.nameApply, 80); };
+const turn = (ui, a, b, n) => !ui.editor.db().blocked.includes(`${a}>${b}@${n}`);
+const snapshot = (ui) => JSON.stringify([ui.editor.db().segments, ui.editor.db().nodes, [...ui.editor.db().blocked].sort()]);
+const has = (ui, key) => assert.ok(ui.text().includes(E[key].split('{')[0]), `${key} in ${ui.text().slice(0, 500)}`);
+const hasNot = (ui, key) => assert.ok(!ui.text().includes(E[key].split('{')[0]), key);
+
+test('a change is shown first, with old and new, and Cancel changes nothing', async () => {
+  const ui = await open({ saved: en(), rank: 5 });
+  await askName(ui, 1, 'Street 272');
+  const ask = ui.root.querySelector('.ask').textContent;
+  assert.match(ask, /Street 271 → Street 272/);
+  assert.match(ask, /already has the name “Street 271”/);
+  assert.match(ask, /has 2 parts on the map, and this button changes only one/);
+  assert.match(ask, /Last edited by first_editor · 14 Nov 2023/);
+  assert.match(ask, /Nothing has changed yet/);
+  assert.equal(ui.editor.layers['Road Check cut'].length, 1, 'the road is marked on the map');
+  await ui.press(E.askNo, 60);
+  assert.equal(ui.asks(), false);
+  assert.equal(ui.editor.layers['Road Check cut'].length, 0);
+  assert.equal(ui.edits().length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('choosing another road closes the question, so a change never lands on the wrong road', async () => {
+  const ui = await open({ saved: en(), rank: 5 });
+  await askName(ui);
+  const old = ui.root.querySelector('[data-k="ask-go"]');
+  ui.editor.select(4);
+  await wait(60);
+  assert.equal(ui.asks(), false);
+  old.click();
+  await wait(120);
+  assert.equal(ui.edits().length, 0, 'the old button does nothing');
+});
+
+test('a road that changed after it was shown is left alone', async () => {
+  const ui = await open({ saved: en(), rank: 5 });
+  await askName(ui);
+  ui.editor.db().segments.find((s) => s.id === 5).roadType = 2;
+  await ui.go();
+  has(ui, 'changedSince');
+  assert.equal(ui.edits().length, 0);
+});
+
+test('pressing twice makes one change', async () => {
+  const ui = await open({ saved: en(), rank: 5 });
+  await askName(ui);
+  const go = ui.root.querySelector('[data-k="ask-go"]');
+  go.click();
+  go.click();
+  await wait(150);
+  assert.equal(ui.edits().length, 1);
+});
+
+test('when the number of unsaved edits is unknown, nothing is changed and nothing is undone', async () => {
+  const options = { saved: en(), rank: 5 };
+  const ui = await open(options);
+  await byHand(ui, 2);
+  options.noCount = true;
+  await askName(ui);
+  has(ui, 'noCount');
+  assert.equal(ui.asks(), false);
+  options.noCount = false;
+  await ui.press(E.nameApply, 80);
+  options.noCount = true; // lost between the question and the second press
+  await ui.go();
+  assert.deepEqual([ui.edits().length, ui.editor.calls.includes('undo')], [0, false]);
+  assert.equal(ui.editor.db().segments.length, 8, 'the person’s own edits are still there');
+});
+
+test('a change that fails part way is taken back, and older edits stay', async () => {
+  for (const bad of [{ loseTurns: true }, { changeMore: true }]) {
+    const ui = await open({ saved: en(), rank: 5, blocked: ['2>1@102'], point: mock.at(-100, 0), ...bad });
+    await byHand(ui, 2);
+    const before = snapshot(ui);
+    await ui.tab('road');
+    await ui.press(E.cutStart, 80);
+    await ui.go(700);
+    has(ui, 'notRight');
+    hasNot(ui, 'broken');
+    assert.equal(snapshot(ui), before, JSON.stringify(bad));
+  }
+});
+
+test('when Undo does not work, it stops at once, says so, and changes nothing more', async () => {
+  const ui = await open({ saved: en(), rank: 5, point: mock.at(-100, 0), loseTurns: true, stuck: true });
+  await byHand(ui, 2);
+  await ui.tab('road');
+  await ui.press(E.cutStart, 80);
+  await ui.go(1000);
+  has(ui, 'broken');
+  assert.equal(ui.editor.calls.filter((c) => c === 'undo').length, 1);
+  for (const id of ['check', 'list', 'colors', 'review', 'guide']) { await ui.tab(id); has(ui, 'broken'); }
+  const calls = ui.edits().length;
+  await askName(ui);
+  assert.equal(ui.asks(), false);
+  assert.equal(ui.edits().length, calls);
+  ui.editor.saved();
+  await wait(700);
+  hasNot(ui, 'broken');
+});
+
+test('Undo takes back only this script’s own last change', async () => {
+  const ui = await open({ saved: en(), rank: 5 });
+  await byHand(ui, 1);
+  await askName(ui);
+  await ui.go(100);
+  const undo = ui.button(E.undo);
+  assert.ok(undo);
+  await wait(500);
+  ui.editor.addRoad(...edit(-70)); // the person goes on by hand
+  await wait(60);
+  undo.click();
+  await wait(150);
+  has(ui, 'undoOther');
+  assert.equal(ui.editor.db().segments.length, 8);
+  assert.equal(ui.editor.calls.includes('undo'), false);
+});
+
+test('a road Waze refuses to change stays as it was', async () => {
+  const ui = await open({ saved: en(), rank: 5, refuse: 'updateAddress' });
+  const before = snapshot(ui);
+  await askName(ui);
+  await ui.go();
+  has(ui, 'cannot');
+  hasNot(ui, 'broken');
+  assert.equal(snapshot(ui), before);
+});
+
+test('it asks you to save at 5 edits and its buttons wait at 10, but not in practice mode', async () => {
+  for (const practice of [false, true]) {
+    const ui = await open({ saved: en(), rank: 5, practice });
+    await byHand(ui, 4);
+    hasNot(ui, 'saveSoon');
+    await byHand(ui, 1, 60);
+    if (practice) hasNot(ui, 'saveSoon');
+    else assert.match(ui.text(), /You have 5 unsaved edits/);
+    await byHand(ui, 5, 70);
+    if (practice) hasNot(ui, 'saveFirst');
+    else has(ui, 'saveFirst');
+    await askName(ui);
+    assert.equal(ui.asks(), practice);
+    ui.editor.saved();
+    await wait(700);
+    await askName(ui);
+    assert.equal(ui.asks(), true, 'after a save the buttons work again');
+    assert.equal(ui.editor.calls.includes('save'), false, 'it never saves by itself');
+  }
+});
+
+test('a save that failed is shown on every page, and its buttons wait', async () => {
+  const ui = await open({ saved: en(), rank: 5 });
+  await byHand(ui, 1);
+  await ui.press(ui.all('.x').at(-1));
+  ui.editor.saveFailed();
+  await wait(60);
+  assert.ok(ui.root.querySelector('.panel'), 'the panel opens by itself');
+  for (const id of ['road', 'review', 'guide', 'check']) { await ui.tab(id); has(ui, 'saveFailed'); }
+  await askName(ui);
+  assert.equal(ui.asks(), false);
+  assert.equal(ui.store().work?.total || 0, 0, 'nothing is counted as saved');
+  ui.editor.saved();
+  await wait(60);
+  hasNot(ui, 'saveFailed');
+});
+
+test('self-check: every box, a new edit clears them, and a checked save is counted', async () => {
+  const ui = await open({ saved: en({ scope: 'mine' }), rank: 5 });
+  await askName(ui, 1, 'Street 272');
+  await ui.go(700);
+  await ui.tab('review');
+  const boxes = () => ui.all('input[type=checkbox]').filter((x) => x.dataset.k?.startsWith('check-'));
+  const tick = async () => { for (let i = 0; i < 4; i++) { boxes()[i].click(); await wait(10); } };
+  assert.equal(boxes().length, 4);
+  has(ui, 'beforeNot');
+  hasNot(ui, 'beforeReady');
+  await tick();
+  assert.ok(boxes().every((x) => x.checked));
+  has(ui, 'beforeReady');
+  ui.editor.addRoad(...edit(-50));
+  await wait(700);
+  assert.ok(boxes().every((x) => !x.checked), 'a new edit needs a new look');
+  await tick();
+  hasNot(ui, 'beforeReady'); // the new road joins nothing, which is a serious problem
+  ui.editor.sdk.Editing.undo();
+  await wait(700);
+  await tick();
+  ui.editor.saved();
+  await wait(60);
+  const { total, saves, checked } = ui.store().work;
+  assert.deepEqual([saves, checked, total > 0], [1, 1, true]);
+  await ui.tab('guide');
+  assert.match(ui.text(), /1 of 1Saves you checked first/);
+});
+
+test('a mistake can be reported in both languages, with what was changed and a link', async () => {
+  const ui = await open({ saved: en(), rank: 5 });
+  await ui.tab('review');
+  has(ui, 'reportPick');
+  await askName(ui, 1, 'Street 272');
+  await ui.go(200);
+  ui.editor.saved();
+  await wait(60);
+  assert.equal(ui.store().log.length, 1);
+  await ui.tab('review');
+  const pick = ui.root.querySelector('[data-k="report-of"]');
+  pick.value = pick.querySelectorAll('option')[1].value;
+  pick.dispatchEvent(new ui.window.Event('change'));
+  await wait(20);
+  await ui.type('report-words', 'The old name was right');
+  await ui.press(ui.root.querySelector('[data-k="report-copy"]'));
+  const [message] = ui.copied;
+  assert.match(message, /Hello, I made a mistake on the map/);
+  assert.match(message, /Main name: Street 271 → Street 272|Street 271 → Street 272/);
+  assert.match(message, /What is wrong: The old name was right/);
+  assert.ok(message.includes(TEXT.km.reportHello));
+  assert.match(message, /https:\/\/www\.waze\.com\/editor\?env=row&lat=.*segments=1/);
+  assert.equal(ui.store().work.reports, 1);
+  await ui.press(ui.root.querySelector('[data-k="report-copy"]'));
+  assert.equal(ui.store().work.reports, 1, 'the same one counts once');
+  assert.deepEqual(ui.requests, [], 'it is copied, never sent');
+});
+
+test('a change that was undone leaves the list of changes', async () => {
+  const ui = await open({ saved: en(), rank: 5 });
+  await askName(ui);
+  await ui.go(100);
+  await ui.press(E.undo, 150);
+  ui.editor.saved();
+  await wait(60);
+  assert.deepEqual(ui.store().log || [], []);
+});
+
+test('turns: only those of the one road, only the way cars may drive, and the others stay off', async () => {
+  const town = mock.sampleTown();
+  Object.assign(town.segments[0], { isTwoWay: false, isAtoB: true }); // road 1 only runs towards the junction
+  const all = [1, 2, 3].flatMap((x) => [`4>${x}@102`, `${x}>4@102`]);
+  const ui = await open({ saved: en(), rank: 5, town, blocked: [...all, '1>2@102'] });
+  await ui.press(E.fixTurns, 80);
+  const ask = ui.root.querySelector('.ask').textContent;
+  assert.match(ask, /Street 271 → Street 63/);
+  has(ui, 'warnTurns');
+  await ui.go();
+  assert.deepEqual([[4, 2], [4, 3], [1, 4], [2, 4], [3, 4]].map(([a, b]) => turn(ui, a, b, 102)), [true, true, true, true, true]);
+  assert.equal(turn(ui, 1, 2, 102), false, 'another road’s ban stays');
+  assert.equal(turn(ui, 4, 1, 102), false, 'nobody may drive into a one-way road from the wrong side');
+  assert.equal(ui.editor.calls.some(([c]) => c === 'allowNodeTurns'), false);
+  await ui.press(E.undo, 200);
+  assert.ok(all.every((x) => ui.editor.db().blocked.includes(x)));
+});
+
+test('cutting: the place is shown first, straight on stays open, and a ban stays a ban', async () => {
+  const ui = await open({ saved: en(), rank: 5, blocked: ['2>1@102'], point: mock.at(-100, 0) });
+  await ui.tab('road');
+  await ui.press(E.cutStart, 80);
+  assert.match(ui.root.querySelector('.ask').textContent, /200 m → 100 m \/ 100 m/);
+  assert.equal(ui.edits().length, 0);
+  await ui.go(300);
+  const { segments, blocked } = ui.editor.db();
+  assert.equal(segments.length, 7);
+  const [a, b] = segments.filter((s) => s.id < 0);
+  assert.deepEqual([a.primaryStreetId, b.primaryStreetId, a.fwdSpeedLimit], [2, 2, 40]);
+  assert.ok(turn(ui, a.id, b.id, a.toNodeId) && turn(ui, b.id, a.id, a.toNodeId));
+  assert.deepEqual(blocked, [`2>${b.id}@102`]);
+  await ui.press(E.undo, 200);
+  assert.equal(ui.editor.db().segments.length, 6);
+});
+
+test('a road with house numbers, restrictions or closures is not cut or split', async () => {
+  for (const key of ['hasHouseNumbers', 'hasRestrictions', 'hasClosures']) {
+    const town = mock.sampleTown();
+    town.segments[0][key] = true;
+    const ui = await open({ saved: en(), rank: 5, town, point: mock.at(-100, 0) });
+    await choose(ui, 1);
+    await ui.press(E.cutStart, 80);
+    has(ui, 'cutBusy');
+    await ui.press(E.splitGo, 80);
+    has(ui, 'splitBusy');
+    assert.equal(ui.edits().length, 0);
+  }
+});
+
+test('a loop is cut into 3 parts, and undo takes all of it back', async () => {
+  const town = mock.sampleTown();
+  const ring = [[200, 0], [260, 0], [260, 60], [200, 60], [200, 0]].map(([x, y]) => mock.at(x, y));
+  town.segments.push({ ...town.segments[0], id: 9, fromNodeId: 103, toNodeId: 103, geometry: { type: 'LineString', coordinates: ring } });
+  town.nodes.find((n) => n.id === 103).connectedSegmentIds.push(9);
+  const ui = await open({ saved: en(), rank: 5, town });
+  const before = snapshot(ui);
+  await ui.press(E.fixLoop, 80);
+  assert.match(ui.root.querySelector('.ask').textContent, /80 m \/ 80 m \/ 80 m/);
+  await ui.go(600);
+  assert.deepEqual(ui.errors, []);
+  const parts = ui.editor.db().segments.filter((s) => s.id < 0);
+  assert.equal(parts.length, 3);
+  assert.ok(parts.every((s) => s.fromNodeId !== s.toNodeId));
+  await ui.press(E.undo, 300);
+  assert.equal(snapshot(ui), before);
+});
+
+test('a joined split: two one-way roads, joined at both ends, with every turn as before', async () => {
+  const ui = await open({ saved: en({ joinEnds: true }), rank: 5, blocked: ['1>3@102', '3>2@102'] });
+  const before = snapshot(ui);
+  await choose(ui, 3);
+  await ui.press(E.splitGo, 80);
+  has(ui, 'warnSplit');
+  has(ui, 'warnBig');
+  hasNot(ui, 'warnEnds');
+  await ui.go(900);
+  assert.deepEqual(ui.errors, []);
+  const parts = ui.editor.db().segments.filter((s) => s.id < 0);
+  assert.equal(parts.length, 3);
+  assert.ok(parts.every((s) => s.isAtoB !== s.isBtoA && s.primaryStreetId === 4 && s.roadType === 7 && s.fwdSpeedLimit === 60 && s.lockRank === 3));
+  const there = parts.find((s) => s.isAtoB);
+  const back = parts.find((s) => s.isBtoA && s.fromNodeId === 102);
+  assert.deepEqual([there.fromNodeId, there.toNodeId, !!back], [102, 104, true]);
+  assert.deepEqual([1, 2, 4].map((x) => turn(ui, x, there.id, 102)), [false, true, true], 'into the road');
+  assert.deepEqual([1, 2, 4].map((x) => turn(ui, back.id, x, 102)), [true, false, true], 'out of the road');
+  await ui.press(E.undo, 500);
+  assert.equal(snapshot(ui), before);
+});
+
+test('quick setup shows old and new, and leaves the type of a main road alone', async () => {
+  const ui = await open({ saved: en({ presets: [{ type: 1, speed: 50, unpaved: null }, { type: null, speed: 50, unpaved: null }] }), rank: 5 });
+  const preset = (n) => ui.all('button').filter((b) => /50 km\/h/.test(b.textContent) && !b.dataset.k)[n];
+  await choose(ui, 3);
+  await ui.press(preset(0), 80);
+  has(ui, 'bigRoad');
+  assert.equal(ui.asks(), false);
+  await ui.press(preset(1), 80);
+  assert.match(ui.root.querySelector('.ask').textContent, /60 km\/h → 50 km\/h/);
+  has(ui, 'warnBig');
+  has(ui, 'warnSpeed');
+  await ui.go();
+  const road = ui.editor.db().segments.find((s) => s.id === 3);
+  assert.deepEqual([road.roadType, road.fwdSpeedLimit, road.revSpeedLimit], [7, 50, 50]);
+});
+
+test('someone else’s fresh edit is pointed out, your own is not', async () => {
+  for (const [who, shown] of [['another_editor', true], ['tester', false]]) {
+    const town = mock.sampleTown();
+    town.segments[4].modificationData = { createdBy: 'first_editor', createdOn: 1700000000000, updatedBy: who, updatedOn: Date.now() - 86400000 };
+    const ui = await open({ saved: en(), rank: 5, town });
+    await askName(ui);
+    assert.equal(/another_editor edited this road on/.test(ui.text()), shown);
+    assert.match(ui.text(), new RegExp(`Last edited by ${who}`));
+  }
+});
+
+test('Mac: every text names the Mac keys, and no other computer shows them', async () => {
+  for (const mac of [true, false]) {
+    for (const lang of ['km', 'en']) {
+      const ui = await open({ saved: en({ lang }), rank: 5, mac });
+      let seen = '';
+      for (const id of ['check', 'road', 'list', 'colors', 'review', 'guide']) { await ui.tab(id); seen += ui.text(); }
+      for (const part of Object.keys(TEXT.en.parts)) { await ui.press(ui.root.querySelector(`[data-k="part-${part}"]`)); seen += ui.text(); }
+      seen += ui.all('[title]').map((x) => x.title).join();
+      if (mac) {
+        assert.doesNotMatch(seen, /Ctrl|Alt \+/);
+        for (const x of ['⌘ Cmd + S', '⌘ Cmd + Z', '⌥ Option + K', '⌥ Option + J', '⌥ Option + C', '⌥ Option + N', 'Control + A']) assert.ok(seen.includes(x), `${lang} ${x}`);
+      } else {
+        for (const x of ['Ctrl + S', 'Ctrl + Z', 'Alt + K']) assert.ok(seen.includes(x), `${lang} ${x}`);
+      }
+      assert.ok(seen.includes((mac ? TEXT[lang].keysMac : TEXT[lang].keysWin).slice(0, 14)));
+    }
+  }
+});
+
+test('Mac: Option + K works even when it types "˚", once per press, and not while you type', async () => {
+  const ui = await open({ saved: en(), rank: 5, mac: true });
+  const press = (node, code, key, extra = {}) => ui.key(node, key, { code, altKey: true, ...extra });
+  const isOpen = () => !!ui.root.querySelector('.panel');
+  press(ui.window.document.body, 'KeyK', '˚');
+  await wait(140);
+  assert.equal(isOpen(), false, 'the editor stayed silent, so the script answers');
+  await wait(700);
+  press(ui.window.document.body, 'KeyK', '˚');
+  ui.editor.shortcuts['road-check-open'].callback(); // this time the editor knows the key
+  await wait(140);
+  assert.equal(isOpen(), true, 'opened once, not opened and closed');
+  await wait(700);
+  press(ui.window.document.body, 'KeyK', '˚', { metaKey: true });
+  press(ui.window.document.body, 'KeyK', '˚', { shiftKey: true });
+  await wait(140);
+  assert.equal(isOpen(), true, 'other combinations belong to someone else');
+  await choose(ui, 5);
+  const box = ui.root.querySelector('[data-k="name-en"]');
+  const event = press(box, 'KeyN', '˜');
+  await wait(140);
+  assert.deepEqual([event.defaultPrevented, ui.asks()], [false, false], 'a letter in a name stays a letter');
+});
+
+test('Windows: the extra listener for Mac is not there', async () => {
+  const ui = await open({ saved: en(), rank: 5 });
+  ui.key(ui.window.document.body, 'k', { code: 'KeyK', altKey: true });
+  await wait(140);
+  assert.ok(ui.root.querySelector('.panel'), 'only the editor’s own shortcut counts');
+});
+
+test('a key that is already taken is named, and is not taken over', async () => {
+  const ui = await open({ saved: en(), rank: 5, mac: true, takenKeys: ['A+c'] });
+  await ui.tab('guide');
+  await ui.press(ui.root.querySelector('[data-k="part-keys"]'));
+  assert.match(ui.text(), /Something else already uses: ⌥ Option \+ C\./);
+  assert.equal(ui.editor.shortcuts['road-check-cut'].shortcutKeys, null);
+  ui.key(ui.window.document.body, 'ç', { code: 'KeyC', altKey: true });
+  await wait(140);
+  hasNot(ui, 'cutNow');
+});
+
+test('the Schools tab waits, and answers saved earlier are kept as they are', async () => {
+  const schools = { 17071002901: { sign: 'y', speed: 30, spot: [103.7, 13.4], done: true, note: 'ok' } };
+  const zones = { angre: { done: true, note: 'x' } };
+  const ui = await open({ saved: en({ schools, zones, scMap: true }) });
+  assert.equal(ui.root.querySelector('[data-k="tab-schools"]'), null);
+  assert.deepEqual([ui.editor.boxes, ui.editor.layers['Road Check schools']], [{}, undefined]);
+  await ui.press('ខ្មែរ');
+  const now = ui.store();
+  assert.deepEqual([now.schools, now.zones], [schools, zones]);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('work counted by an older version is kept, without a goal or a streak', async () => {
+  const ui = await open({ saved: en({ work: { total: 37, days: { '2026-12-28': 5 } } }) });
+  await ui.tab('guide');
+  assert.match(ui.text(), /Roads saved with this script on: 37\./);
+  assert.doesNotMatch(ui.text(), /NaN|undefined|goal/i);
+  await ui.press('ខ្មែរ');
+  assert.equal(ui.store().work.total, 37);
 });

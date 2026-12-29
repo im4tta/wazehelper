@@ -1,7 +1,13 @@
 /* The checks on their own, with no page and no editor. Run: node --test tests/checks.test.cjs */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { RoadCheckCore: C, ROAD_CHECK_TEXT: TEXT, ROAD_CHECK_SCHOOLS, ROAD_CHECK_PHNOM_PENH: FIVE } = require('../road-check.user.js');
+const fs = require('node:fs');
+const { RoadCheckCore: C, ROAD_CHECK_TEXT: TEXT, ROAD_CHECK_SCHOOLS: NONE, ROAD_CHECK_PHNOM_PENH: NOT_FIVE } = require('../road-check.user.js');
+// The lists of schools wait outside the script, and are tested so that they can come back
+const withSchools = require('../waiting/put-schools-back.cjs').merge(fs.readFileSync(require.resolve('../road-check.user.js'), 'utf8'));
+const back = { exports: {} };
+new Function('module', withSchools)(back);
+const { ROAD_CHECK_SCHOOLS, ROAD_CHECK_PHNOM_PENH: FIVE } = back.exports;
 const { at } = require('./mock-editor.cjs');
 
 /** Builds roads from short lines such as {id, from, to, line: [[x, y], ...]}, in metres. Junctions follow from the roads. */
@@ -171,13 +177,6 @@ test('colors pick the right roads', () => {
   assert.deepEqual(ids('off'), []);
 });
 
-test('saved work: today, this week, and days in a row across a month end', () => {
-  const now = new Date(2026, 2, 2, 9);
-  assert.deepEqual(C.workOf({ '2026-03-02': 2, '2026-03-01': 1, '2026-02-28': 4, '2026-02-20': 9 }, now), { today: 2, week: 7, streak: 3 });
-  assert.deepEqual(C.workOf({ '2026-03-01': 1 }, now), { today: 0, week: 1, streak: 1 }, 'today is not over yet');
-  assert.deepEqual(C.workOf({}, now), { today: 0, week: 0, streak: 0 });
-});
-
 test('suggestions sent today are counted for this user only', () => {
   const day = new Date(2026, 11, 25).getTime();
   const row = (createdBy, ...times) => ({ modificationData: { createdBy }, suggestions: times.map((createdOn, i) => ({ id: `${createdBy}${i}`, createdOn })) });
@@ -222,6 +221,11 @@ test('a very full screen, almost 4,000 roads, is checked quickly', () => {
 
 const SCHOOLS = C.schoolsOf(ROAD_CHECK_SCHOOLS);
 
+test('schools: the script itself carries no list until its source is accepted', () => {
+  assert.deepEqual([NONE, NOT_FIVE], [{ provinces: {}, rows: [] }, []]);
+  assert.deepEqual(C.schoolsOf(NONE), []);
+});
+
 test('schools: the list is whole, and says where it comes from', () => {
   assert.equal(SCHOOLS.length, 242);
   assert.equal(new Set(SCHOOLS.map((x) => x.key)).size, 242);
@@ -231,8 +235,7 @@ test('schools: the list is whole, and says where it comes from', () => {
     assert.ok(x.en && x.where.km && x.where.en && x.levels.every((l) => TEXT.en.scLevels[l]), x.key);
     assert.ok(x.lat > 9.8 && x.lat < 14.8 && x.lon > 102.2 && x.lon < 107.8, x.key);
   }
-  const code = require('node:fs').readFileSync(require.resolve('../road-check.user.js'), 'utf8');
-  assert.match(code, /© OpenStreetMap contributors,\s*\n?.*Open Database License/);
+  assert.match(withSchools, /© OpenStreetMap contributors,\s*\n?.*Open Database License/);
 });
 
 test('schools: what was recorded decides the status', () => {

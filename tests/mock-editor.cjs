@@ -27,7 +27,7 @@
     const segments = [];
     const node = (id, x, y) => nodes.push({ id, geometry: { type: 'Point', coordinates: at(x, y) }, connectedSegmentIds: [] });
     const road = (id, from, to, points, extra = {}) => {
-      segments.push({ id, fromNodeId: from, toNodeId: to, geometry: { type: 'LineString', coordinates: points.map(([x, y]) => at(x, y)) }, primaryStreetId: 2, alternateStreetIds: [3], isAtoB: false, isBtoA: false, isTwoWay: true, isDrivable: true, elevationLevel: 0, fwdSpeedLimit: 40, revSpeedLimit: 40, flagAttributes: { unpaved: false }, junctionId: null, lockRank: null, rank: 0, roadType: 1, hasClosures: false, hasHouseNumbers: false, hasRestrictions: false, ...extra });
+      segments.push({ id, fromNodeId: from, toNodeId: to, geometry: { type: 'LineString', coordinates: points.map(([x, y]) => at(x, y)) }, primaryStreetId: 2, alternateStreetIds: [3], isAtoB: false, isBtoA: false, isTwoWay: true, isDrivable: true, elevationLevel: 0, fwdSpeedLimit: 40, revSpeedLimit: 40, flagAttributes: { unpaved: false }, junctionId: null, lockRank: null, rank: 0, roadType: 1, hasClosures: false, hasHouseNumbers: false, hasRestrictions: false, modificationData: { createdBy: 'first_editor', createdOn: 1700000000000, updatedBy: null, updatedOn: null }, ...extra });
       for (const n of new Set([from, to])) nodes.find((k) => k.id === n)?.connectedSegmentIds.push(id);
     };
     node(101, -200, 0); node(102, 0, 0); node(103, 200, 0); node(104, 0, 150); node(105, 0, -150); node(106, 100, 8); node(107, 100, 120); node(108, -100, 150);
@@ -40,9 +40,14 @@
     return { streets, nodes, segments };
   }
 
-  /** @param options {town, rank, practice, imperial, userName, denied: ids that can't be edited} */
+  /**
+   * @param options {town, rank, practice, imperial, userName, denied: ids that can't be edited}
+   * Things that go wrong, which a test can switch on at any time:
+   * noCount: the number of unsaved edits can't be read. stuck: Undo does nothing. refuse: the name of a call that fails.
+   * loseTurns: a cut closes the old turns. changeMore: a cut also changes the speed. point: where the person clicks to cut.
+   */
   function create(options = {}) {
-    let db = { ...(options.town || sampleTown()), blocked: [] };
+    let db = { ...(options.town || sampleTown()), blocked: [...(options.blocked || [])] };
     const cities = [{ id: 10, name: 'Phnom Penh', isEmpty: false }];
     const past = [];
     const handlers = {};
@@ -71,6 +76,7 @@
     const edit = (ids, action) => {
       if (ids.some((id) => (options.denied || []).includes(id))) throw new Error('InvalidStateError: no permission');
       past.push(copy(db));
+      if (options.refuse && String(action).includes(`'${options.refuse}'`)) { past.pop(); throw new Error('the editor said no'); }
       let result;
       try {
         result = action();
@@ -81,21 +87,23 @@
       setTimeout(() => fire('wme-after-edit', { affectedObjects: (result?.ids || ids).map((objectId) => ({ objectId, objectType: 'segment' })) }), 0);
       return result;
     };
+    /** Metres between two points. */
+    const far = (a, b) => Math.hypot((a[0] - b[0]) / M_LON, (a[1] - b[1]) / M_LAT);
     const turnsAt = (nodeId) => {
       const ids = nodeOf(nodeId).connectedSegmentIds;
-      return ids.flatMap((a) => ids.map((b) => ({ id: `${a}>${b}@${nodeId}`, fromSegmentId: a, toSegmentId: b, nodeId, isUTurn: a === b, isAllowed: a !== b && !db.blocked.includes(`${a}>${b}@${nodeId}`), restrictions: [] })));
+      return ids.flatMap((a) => ids.map((b) => ({ id: `${a}>${b}@${nodeId}`, fromSegmentId: a, toSegmentId: b, nodeId, fromSegmentFwd: segment(a).toNodeId === nodeId, toSegmentFwd: segment(b).fromNodeId === nodeId, isUTurn: a === b, isAllowed: a !== b && !db.blocked.includes(`${a}>${b}@${nodeId}`), restrictions: [] })));
     };
 
     const sdk = {
       Settings: { getUserSettings: () => ({ isImperial: !metric }), setUserSettings: (x) => { metric = !x.isImperial; }, getRegionCode: () => 'row' },
       State: { getUserInfo: () => (options.rank === null ? null : { rank: options.rank ?? 0, userName: options.userName || 'tester', isAreaManager: false }) },
       Editing: {
-        getUnsavedChangesCount: () => past.length,
+        getUnsavedChangesCount: () => { if (options.noCount) throw new Error('no count'); return past.length; },
         isEditingAllowed: () => true,
         isPracticeModeOn: () => options.practice === true,
         getSelection: () => selection,
         setSelection: ({ selection: next }) => { selection = next; setTimeout(() => fire('wme-selection-changed'), 0); },
-        undo: () => { if (!past.length) return; db = past.pop(); fire('wme-after-undo'); if (!past.length) fire('wme-no-edits'); },
+        undo: () => { calls.push('undo'); if (!past.length || options.stuck) return; db = past.pop(); fire('wme-after-undo'); if (!past.length) fire('wme-no-edits'); },
         save: () => { calls.push('save'); },
       },
       DataModel: {
@@ -124,6 +132,13 @@
             if (direction) Object.assign(s, { isAtoB: direction === 'A_TO_B', isBtoA: direction === 'B_TO_A', isTwoWay: direction === 'TWO_WAY' });
             if (flagAttributes) Object.assign(s.flagAttributes, flagAttributes);
             Object.assign(s, rest);
+            // An end that moved away from its junction is no longer joined to it
+            if (rest.geometry) for (const [key, point] of [['fromNodeId', rest.geometry.coordinates[0]], ['toNodeId', rest.geometry.coordinates.at(-1)]]) {
+              if (s[key] != null && far(nodeOf(s[key]).geometry.coordinates, point) < 0.01) continue;
+              if (s[key] != null) nodeOf(s[key]).connectedSegmentIds = nodeOf(s[key]).connectedSegmentIds.filter((x) => x !== segmentId);
+              s[key] = nextId--;
+              db.nodes.push({ id: s[key], geometry: { type: 'Point', coordinates: point }, connectedSegmentIds: [segmentId] });
+            }
           }),
           splitSegment: ({ segmentId, splitPoint }) => edit([segmentId], () => {
             calls.push(['splitSegment', segmentId]);
@@ -144,14 +159,31 @@
             const swap = (nodeId, id) => { const k = nodeOf(nodeId); k.connectedSegmentIds = [...k.connectedSegmentIds.filter((x) => x !== segmentId), id]; };
             if (s.fromNodeId != null) swap(s.fromNodeId, a);
             if (s.toNodeId != null) nodeOf(s.toNodeId).connectedSegmentIds = [...nodeOf(s.toNodeId).connectedSegmentIds.filter((x) => x !== segmentId), b];
+            const [from, to] = [s.fromNodeId, s.toNodeId];
+            db.blocked = db.blocked.map((x) => { const [, i, j, k] = x.match(/^(-?\d+)>(-?\d+)@(-?\d+)$/).map(Number); const part = k === from ? a : k === to ? b : null; return part == null ? x : `${i === segmentId ? part : i}>${j === segmentId ? part : j}@${k}`; });
+            db.blocked.push(`${a}>${b}@${n}`, `${b}>${a}@${n}`); // turns at a new junction start closed
+            if (options.loseTurns) for (const [k, part] of [[from, a], [to, b]]) for (const id of nodeOf(k).connectedSegmentIds) if (id !== part) db.blocked.push(`${id}>${part}@${k}`);
+            if (options.changeMore) segment(a).fwdSpeedLimit = 90;
             const out = [a, b];
             out.ids = [a, b];
             return out;
           }),
+          connectSegments: ({ segmentIds, point }) => edit(segmentIds, () => {
+            calls.push(['connectSegments', ...segmentIds]);
+            const here = db.nodes.filter((x) => far(x.geometry.coordinates, point.coordinates) < 0.01).sort((x, y) => y.connectedSegmentIds.length - x.connectedSegmentIds.length);
+            if (!here.length) throw new Error('no junction there');
+            for (const id of segmentIds) for (const key of ['fromNodeId', 'toNodeId']) if (here.some((x) => x.id === segment(id)[key])) {
+              const old = nodeOf(segment(id)[key]);
+              old.connectedSegmentIds = old.connectedSegmentIds.filter((x) => x !== id);
+              segment(id)[key] = here[0].id;
+              here[0].connectedSegmentIds.push(id);
+            }
+            db.nodes = db.nodes.filter((x) => x.connectedSegmentIds.length || !here.includes(x));
+          }),
           deleteSegment: () => { calls.push('delete'); },
         },
-        Nodes: { getAll: () => copy(db.nodes), getById: ({ nodeId }) => copy(nodeOf(nodeId)), canEditTurns: () => true, allowNodeTurns: ({ nodeId }) => { edit([], () => { db.blocked = db.blocked.filter((x) => !x.endsWith(`@${nodeId}`)); }); return true; } },
-        Turns: { getAll: () => db.nodes.flatMap((n) => turnsAt(n.id)), getTurnsThroughNode: ({ nodeId }) => turnsAt(nodeId), updateTurn: () => {} },
+        Nodes: { getAll: () => copy(db.nodes), getById: ({ nodeId }) => copy(nodeOf(nodeId)), canEditTurns: () => true, allowNodeTurns: ({ nodeId }) => { calls.push(['allowNodeTurns', nodeId]); edit([], () => { db.blocked = db.blocked.filter((x) => !x.endsWith(`@${nodeId}`)); }); return true; } },
+        Turns: { getAll: () => db.nodes.flatMap((n) => turnsAt(n.id)), getTurnsThroughNode: ({ nodeId }) => turnsAt(nodeId), updateTurn: ({ turnId, isAllowed }) => { edit([], () => { calls.push(['updateTurn', turnId]); db.blocked = isAllowed ? db.blocked.filter((x) => x !== turnId) : [...db.blocked, turnId]; }); } },
         Streets: {
           getAll: () => copy(db.streets),
           getById: ({ streetId }) => db.streets.find((x) => x.id === streetId) || null,
@@ -172,10 +204,10 @@
         getZoomLevel: () => zoom,
         setMapCenter: (x) => { if (options.follow) middle = x.lonLat; zoom = x.zoomLevel; calls.push(['setMapCenter', x.lonLat]); },
         zoomToExtent: () => {},
-        drawPoint: () => Promise.reject(new Error('cancelled')),
+        drawPoint: () => { const p = options.point; options.point = null; return p ? Promise.resolve({ type: 'Point', coordinates: p }) : Promise.reject(new Error('cancelled')); },
       },
       StreetView: { open: () => { throw new Error('no panorama'); } },
-      Shortcuts: { areShortcutKeysInUse: ({ shortcutKeys }) => (options.takenKeys || []).includes(shortcutKeys), createShortcut: (x) => { shortcuts[x.shortcutId] = x; } },
+      Shortcuts: { areShortcutKeysInUse: ({ shortcutKeys }) => (options.takenKeys || []).includes(shortcutKeys), createShortcut: (x) => { shortcuts[x.shortcutId] = x; }, getAllShortcuts: () => Object.values(shortcuts).map(({ callback, ...x }) => x) },
       LayerSwitcher: { addLayerCheckbox: ({ name, isChecked }) => { boxes[name] = isChecked; }, setLayerCheckboxChecked: ({ name, isChecked }) => { boxes[name] = isChecked; } },
       Events: { trackLayerEvents: ({ layerName }) => { tracked.push(layerName); }, on: ({ eventName, eventHandler }) => { (handlers[eventName] ||= []).push(eventHandler); } },
       Sidebar: { registerScriptTab: () => new Promise(() => {}) },
@@ -188,6 +220,7 @@
       sdk: wrapped, calls, layers, boxes, tracked, shortcuts, fire,
       db: () => db,
       select: (...ids) => { selection = ids.length ? { ids, objectType: 'segment' } : null; fire('wme-selection-changed'); },
+      saveFailed: () => fire('wme-save-finished', { success: false }),
       saved: () => { past.length = 0; fire('wme-no-edits'); fire('wme-save-finished', { success: true }); },
       addRoad: (s, nodes = []) => edit([s.id], () => { db.nodes.push(...nodes); db.segments.push({ ...copy(db.segments[0]), alternateStreetIds: [], primaryStreetId: null, ...s }); for (const n of [s.fromNodeId, s.toNodeId]) db.nodes.find((k) => k.id === n)?.connectedSegmentIds.push(s.id); }),
     };
