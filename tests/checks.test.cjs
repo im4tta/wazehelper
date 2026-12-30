@@ -386,3 +386,36 @@ test('a list can be filtered, sorted, copied back and read back', () => {
   assert.equal(C.roadNear({ lat: 0.0001, lon: 100 }, [{ id: 1, geometry: { coordinates: [[99.999, 0], [100.001, 0]] } }]).road.id, 1);
   assert.equal(C.roadNear({ lat: 0.001, lon: 100 }, [{ id: 1, geometry: { coordinates: [[99.999, 0], [100.001, 0]] } }]), null);
 });
+
+test('bridge: finds the roads that cross with no junction, and not those that meet at an end', () => {
+  const road = (id, line, extra = {}) => ({ id, geometry: { type: 'LineString', coordinates: line.map(([x, y]) => at(x, y)) }, ...extra });
+  const bridge = road(1, [[0, 0], [300, 0]]);
+  const found = C.crossingsOf(bridge, [
+    bridge,
+    road(2, [[50, -40], [50, 40]], { primaryStreetId: 7 }),
+    road(3, [[200, -40], [200, 40]], { elevationLevel: 1 }),
+    road(4, [[300, 0], [300, 90]]), // joined at the end
+    road(5, [[100, 0], [100, 60]]), // stops on the bridge
+    road(6, [[120, -40], [120, 40]], { isDrivable: false }),
+    road(7, [[50, 200], [90, 200]]),
+  ]);
+  assert.deepEqual(found, [{ id: 2, level: 0, streetId: 7 }, { id: 3, level: 1, streetId: null }]);
+});
+
+test('bridge: one step above the roads at the same height, or a person decides', () => {
+  const over = (...levels) => levels.map((level) => ({ level }));
+  assert.deepEqual(C.bridgeLevel(0, over(0, 0)), { to: 1 });
+  assert.deepEqual(C.bridgeLevel(1, over(1, 0)), { to: 2 });
+  assert.deepEqual(C.bridgeLevel(0, []), { to: 1 });
+  assert.deepEqual(C.bridgeLevel(1, []), { why: 'done' });
+  assert.deepEqual(C.bridgeLevel(1, over(0, 0)), { why: 'done' });
+  assert.deepEqual(C.bridgeLevel(0, over(1)), { why: 'done' }, 'a road under a bridge is not raised');
+  assert.deepEqual(C.bridgeLevel(0, over(0, 1)), { why: 'byHand' }, 'a road above would end up level with it');
+  assert.deepEqual(C.bridgeLevel(5, over(5)), { why: 'byHand' });
+  assert.deepEqual(C.bridgeLevel(-1, over(-1)), { why: 'byHand' });
+});
+
+test('colors: bridges and tunnels', () => {
+  const s = (id, elevationLevel) => ({ id, elevationLevel, geometry: {} });
+  assert.deepEqual(C.pick('raised', { segments: [s(1, 0), s(2, 1), s(3, -1), s(4)] }).map((x) => x.id), [2, 3]);
+});

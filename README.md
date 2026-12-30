@@ -4,13 +4,13 @@ An unofficial helper for the Waze Map Editor, in Khmer and English. It helps Khm
 
 Not made, approved or supported by Waze.
 
-**About version 4.4.0:** every check and button passes automatic tests in a stand-in for the editor. It has not yet been tried in the real editor, on Windows or on a Mac. Start in practice mode, and look over every change before you save or send it.
+**About version 4.5.0:** every check and button passes automatic tests in a stand-in for the editor. It has not yet been tried in the real editor, on Windows or on a Mac. Start in practice mode, and look over every change before you save or send it.
 
 ## ខ្មែរ
 
 ជំនួយក្រៅផ្លូវការសម្រាប់ Waze Map Editor។ វាជួយអ្នករកកំហុសលើផ្លូវ កែម្ដងមួយផ្លូវ ដាក់ឈ្មោះផ្លូវឱ្យត្រឹមត្រូវ និងរៀនម្ដងមួយជំហាន។ វាមិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។
 
-**អំពីកំណែ 4.4.0៖** ការពិនិត្យ និងប៊ូតុងទាំងអស់បានឆ្លងកាត់ការសាកល្បងស្វ័យប្រវត្តិ ក្នុងកម្មវិធីសាកល្បងដែលធ្វើត្រាប់តាមកម្មវិធីពិត។ វាមិនទាន់ត្រូវបានសាកក្នុងកម្មវិធីពិតនៅឡើយទេ ទាំងលើ Windows និង Mac។ សូមចាប់ផ្ដើមក្នុង Practice mode ហើយពិនិត្យការកែនីមួយៗ មុនរក្សាទុក ឬផ្ញើ។
+**អំពីកំណែ 4.5.0៖** ការពិនិត្យ និងប៊ូតុងទាំងអស់បានឆ្លងកាត់ការសាកល្បងស្វ័យប្រវត្តិ ក្នុងកម្មវិធីសាកល្បងដែលធ្វើត្រាប់តាមកម្មវិធីពិត។ វាមិនទាន់ត្រូវបានសាកក្នុងកម្មវិធីពិតនៅឡើយទេ ទាំងលើ Windows និង Mac។ សូមចាប់ផ្ដើមក្នុង Practice mode ហើយពិនិត្យការកែនីមួយៗ មុនរក្សាទុក ឬផ្ញើ។
 
 ### ការកែនីមួយៗធ្វើដូចម្ដេច
 
@@ -38,6 +38,7 @@ Not made, approved or supported by Waze.
 
 - **បញ្ហា៖** ពិនិត្យ 20 យ៉ាង ដូចជាផ្លូវមិនទាន់ភ្ជាប់ ការបត់ត្រូវបានបិទ ផ្លូវត្រួតគ្នា ឬឈ្មោះសរសេរកាត់។ ចុច **បន្ទាប់** ដើម្បីមើលម្ដងមួយ។
 - **កែផ្លូវ៖** ដាក់ឈ្មោះអង់គ្លេស និងខ្មែរ ប្ដូរប្រភេទ ល្បឿន និងផ្ទៃផ្លូវ កាត់ផ្លូវ ឬបំបែកជាផ្លូវឯកទិសពីរ។ អ្នកឃើញការប្ដូរសិន ទើបបញ្ជាក់។
+- **ស្ពាន៖** មើលកម្ពស់ផ្លូវ និងផ្លូវដែលឆ្លងកាត់ ដំឡើងផ្លូវខាងលើមួយកម្រិត និងដាក់ឈ្មោះផ្លូវការរបស់ស្ពាន។ ឈ្មោះផ្លូវនៅជាឈ្មោះចម្បង។
 - **ពណ៌៖** បង្ហាញផ្លូវដែលមានបញ្ហា គ្មានឈ្មោះ គ្មានឈ្មោះខ្មែរ គ្មានល្បឿនកំណត់ ផ្លូវទាល់ ផ្លូវដី ឬសោខ្ពស់ជាងកម្រិតអ្នក។
 - **សំណើ៖** ពិនិត្យខ្លួនឯងមុនរក្សាទុក ប្រាប់ក្រុមពេលធ្វើខុស សរសេរសារប្រាប់អ្នកពិនិត្យ និងមើលសំណើដែលរង់ចាំក្នុងតំបន់នេះ។
 - **រៀន៖** មេរៀនខ្លីៗ 15 ពាក្យក្នុងកម្មវិធី 43 ច្បាប់ល្បឿនកម្ពុជា និងគ្រាប់ចុចងាយៗ។ ស្វែងរកបានជាខ្មែរ ឬអង់គ្លេស។
@@ -81,6 +82,19 @@ To install by hand, create a new script in Tampermonkey, delete everything there
 2. Read what it is now and what it will be, any warnings, and who edited the road last. The road has a pink line on the map.
 3. Press **Make this change** or **Cancel**.
 4. Look at the result, then save it yourself: **Ctrl + S** on Windows, **⌘ Cmd + S** on a Mac. Wait until Waze says it is saved before you go on.
+
+### New in version 4.5: bridges
+
+Select a road and open the **Edit** tab. The **Bridge** part:
+
+- shows the height (Elevation) of the road, and every road that crosses it with no junction
+- raises the road on top by one level, after you confirm. The roads below stay as they are. When roads on several levels meet, it leaves the height to you
+- adds the official name of the bridge. A road that has a name keeps it as the main name, and the bridge's name becomes an alternate name. A road with no name gets the bridge's name as its main name
+- says which roads its ends are joined to, so that you can see a join that shouldn't be there
+
+**Colors** can show bridges and tunnels, and dates are in Khmer in the Khmer view.
+
+The script can't know that a road is a bridge, which road is on top, or what the bridge is called. That stays with you.
 
 ### New in version 4.4: care first
 
@@ -143,6 +157,7 @@ Only after you press twice, and only one road at a time:
 
 - set the English and Khmer names, or set Street to None
 - set the road type of a small road, the speed limit or the surface
+- raise a road by one level as a bridge, and add the name of the bridge
 - allow the turns of one road at one junction, when all of them are off
 - cut a road where you click, or cut a loop into 3 parts
 - split a two-way road into two one-way roads
@@ -163,7 +178,7 @@ Each change stays unsaved in the editor until you save or send it. **Undo** take
 | Part | What it does |
 | --- | --- |
 | List | Imports places from the Telegram bot's file, Excel, CSV or Waze links, and goes through them one by one. It shows the road and lock in Waze, keeps your results, and copies a request when a road is locked above your level. The list stays in your browser |
-| Colors | Shows roads with a problem, no name, no Khmer name, no speed limit, a dead end, an unpaved surface or a lock above your level |
+| Colors | Shows roads with a problem, no name, no Khmer name, no speed limit, a dead end, an unpaved surface, a bridge or tunnel, or a lock above your level |
 | Review | The self-check before you save, a message for the team after a mistake, a note for the reviewer, and the suggestions waiting in the area you have open |
 | Learn | First steps, lessons, editor words, Cambodian rules and keys |
 | My work | The saves you checked first, the mistakes you reported and your last changes, in this browser. It isn't Waze's official edit count |
@@ -192,6 +207,7 @@ The **Learn** tab shows the keys for the computer you are on. If another script 
 - **Speeds with no sign:** the sub-decree on vehicle speeds, 2015, Article 5. The school and expressway numbers come from other public guidance. Signs always come first.
 - **Road names:** a proposal by a Cambodian editor on the Waze forum, October 2026. It isn't an official rule.
 - **Lock levels:** a Cambodia community discussion in 2019. They aren't an official rule.
+- **Bridges:** Waze's guides on [overpasses and bridges](https://www.waze.com/discuss/t/overpasses-underpasses-and-bridges/378600) and [bridge places](https://www.waze.com/discuss/t/bridge-places/378636) (USA), and on [elevation](https://www.waze.com/discuss/t/elevation/374744) (Belgium). The guides of other countries differ on names, and we found none for Cambodia.
 - **Loops, short roads and drawing:** Wazeopedia, the Waze community's guide.
 
 If your community decides something different, please open an issue and we'll change it.
