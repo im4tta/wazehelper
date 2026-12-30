@@ -69,7 +69,7 @@ async function open(options = {}) {
   }
   return ui;
 }
-const en = (more = {}) => ({ lang: 'en', scope: 'all', news: 4.4, startHide: true, ...more });
+const en = (more = {}) => ({ lang: 'en', scope: 'all', news: 4.5, startHide: true, ...more });
 const E = TEXT.en;
 
 test('every text, button name and lesson exists in both languages', () => {
@@ -115,7 +115,7 @@ test('settings from version 2.0.2 and 3.0.0 carry over, with a short note on wha
   await ui.press(E.newsOk);
   const now = ui.store();
   for (const [k, v] of Object.entries(old)) if (k !== 'sent') assert.deepEqual(now[k], v, k);
-  assert.equal(now.news, 4.4);
+  assert.equal(now.news, 4.5);
   assert.doesNotMatch(ui.text(), /New in version 4/);
 });
 
@@ -1062,4 +1062,115 @@ test('work counted by an older version is kept, without a goal or a streak', asy
   assert.doesNotMatch(ui.text(), /NaN|undefined|goal/i);
   await ui.press('ខ្មែរ');
   assert.equal(ui.store().work.total, 37);
+});
+
+/* ---- 4.5: bridges ---- */
+/** The sample town with a road that passes under or over road 1, at x = -100. */
+function withCrossing(level = 0, extra = {}) {
+  const town = mock.sampleTown();
+  town.nodes.push({ id: 201, geometry: { type: 'Point', coordinates: mock.at(-100, -60) }, connectedSegmentIds: [20] }, { id: 202, geometry: { type: 'Point', coordinates: mock.at(-100, 60) }, connectedSegmentIds: [20] });
+  town.segments.push({ ...town.segments[0], id: 20, fromNodeId: 201, toNodeId: 202, geometry: { type: 'LineString', coordinates: [mock.at(-100, -60), mock.at(-100, 60)] }, primaryStreetId: 4, alternateStreetIds: [], elevationLevel: level, ...extra });
+  return town;
+}
+const onBridge = async (options = {}, id = 1) => {
+  const ui = await open({ saved: en(), rank: 5, town: withCrossing(), ...options });
+  ui.editor.select(id);
+  await wait(60);
+  await ui.tab('road');
+  ui.road = (x = id) => ui.editor.db().segments.find((s) => s.id === x);
+  ui.names = () => [ui.road().primaryStreetId, ...ui.road().alternateStreetIds].map((x) => ui.editor.db().streets.find((s) => s.id === x).name);
+  ui.k = (key) => ui.root.querySelector(`[data-k="${key}"]`);
+  return ui;
+};
+
+test('bridge: shows what it crosses, and raises only this road after a second press', async () => {
+  const ui = await onBridge();
+  assert.ok(ui.text().includes('Preah Norodom Blvd: same height'));
+  await ui.press(ui.k('bridge-go'));
+  const ask = ui.root.querySelector('.ask').textContent;
+  assert.match(ask, /Height \(Elevation\)Ground → Above ground \(level 1\)/);
+  assert.match(ask, /CrossesPreah Norodom Blvd/);
+  assert.equal(ui.edits().length, 0);
+  const others = JSON.stringify(ui.editor.db().segments.filter((s) => s.id !== 1));
+  await ui.go();
+  assert.equal(ui.road().elevationLevel, 1);
+  assert.equal(JSON.stringify(ui.editor.db().segments.filter((s) => s.id !== 1)), others);
+  assert.deepEqual(ui.edits().map((c) => c[0]), ['updateSegment']);
+  await wait(500);
+  assert.ok(ui.text().includes('Preah Norodom Blvd: below this road'));
+  assert.equal(ui.k('bridge-go'), null, 'it is not raised twice');
+  await ui.press('Undo');
+  await wait(60);
+  assert.equal(ui.road().elevationLevel, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('bridge: a road below a bridge is not raised, and an ordinary road shows one button only', async () => {
+  const below = await onBridge({ town: withCrossing(1) });
+  assert.ok(below.text().includes('Preah Norodom Blvd: above this road'));
+  assert.equal(below.k('bridge-go'), null);
+  const plain = await onBridge({}, 2);
+  assert.equal(plain.k('bridge-en'), null);
+  await plain.press(plain.k('bridge-open'));
+  assert.ok(plain.text().includes(E.bridgeNone));
+  assert.ok(plain.k('bridge-en'));
+});
+
+test('bridge: a height that changed after the question is left alone', async () => {
+  const ui = await onBridge();
+  await ui.press(ui.k('bridge-go'));
+  ui.road(20).elevationLevel = 1;
+  await ui.go();
+  assert.equal(ui.road().elevationLevel, 0);
+  assert.ok(ui.root.querySelector('.toast').textContent.includes(E.bridgeDone));
+});
+
+test('bridge name: the road keeps its own name, and the bridge is added beside it', async () => {
+  const ui = await onBridge();
+  await ui.type('bridge-en', 'Sample Bridge');
+  await ui.type('bridge-km', 'ស្ពានគំរូ');
+  await wait(600); // a new check in the meantime keeps the letters
+  await ui.press(ui.k('bridge-name-go'));
+  const ask = ui.root.querySelector('.ask').textContent;
+  assert.ok(ask.includes('The road name “Street 271” stays the main name.'));
+  assert.ok(ask.includes(E.warnBridgeName));
+  assert.ok(!ask.includes(E.warnBridgeWord));
+  assert.equal(ui.edits().length, 0);
+  await ui.go();
+  assert.deepEqual(ui.names(), ['Street 271', 'ផ្លូវលេខ ២៧១', 'Sample Bridge', 'ស្ពានគំរូ']);
+  await wait(300);
+  await ui.press(ui.k('bridge-name-go'));
+  assert.equal(ui.asks(), false, 'names that are there already are not added again');
+});
+
+test('bridge name: a road with no name gets it as the main name, and a wrong box is refused', async () => {
+  const town = withCrossing();
+  Object.assign(town.segments[0], { primaryStreetId: 1, alternateStreetIds: [] }); // None
+  const ui = await onBridge({ town });
+  await ui.press(ui.k('bridge-name-go'));
+  assert.equal(ui.asks(), false);
+  await ui.type('bridge-en', 'ស្ពានគំរូ');
+  await ui.press(ui.k('bridge-name-go'));
+  assert.equal(ui.asks(), false);
+  await ui.type('bridge-en', 'Sample');
+  await ui.type('bridge-km', 'ស្ពានគំរូ');
+  await ui.press(ui.k('bridge-name-go'));
+  const ask = ui.root.querySelector('.ask').textContent;
+  assert.ok(ask.includes(E.warnBridgeWord));
+  assert.ok(ask.includes(E.warnBridgeMain));
+  await ui.go();
+  assert.deepEqual(ui.names(), ['Sample', 'ស្ពានគំរូ']);
+});
+
+test('bridge: names typed for one road do not follow to the next', async () => {
+  const ui = await onBridge();
+  await ui.type('bridge-en', 'Sample Bridge');
+  ui.editor.select(20);
+  await wait(80);
+  assert.equal(ui.k('bridge-en').value, '');
+});
+
+test('a date is Khmer in Khmer, also in a browser that does not know Khmer dates', async () => {
+  const ui = await onBridge({ saved: en({ lang: 'km' }) }, 4);
+  assert.match(ui.text(), /14 វិច្ឆិកា 2023/);
 });

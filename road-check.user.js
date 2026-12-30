@@ -2,7 +2,7 @@
 // @name         Road Check for Waze Map Editor (ពិនិត្យផ្លូវ)
 // @name:km      ពិនិត្យផ្លូវ សម្រាប់ Waze Map Editor
 // @namespace    https://github.com/im4tta
-// @version      4.4.0
+// @version      4.5.0
 // @description  Helps Khmer map editors find road mistakes, fix one road at a time with a look before each change, write road names in English and Khmer, and learn step by step. Khmer and English. It never saves or sends for you. Unofficial.
 // @description:km  ជួយអ្នកកែផែនទីខ្មែររកកំហុសលើផ្លូវ កែម្ដងមួយផ្លូវ ដោយមើលមុនកែ ដាក់ឈ្មោះផ្លូវជាអង់គ្លេស និងខ្មែរ ហើយរៀនម្ដងមួយជំហាន។ មានភាសាខ្មែរ និងអង់គ្លេស។ មិនរក្សាទុក និងមិនផ្ញើជំនួសអ្នកឡើយ។ មិនមែនជាកម្មវិធីផ្លូវការរបស់ Waze ទេ។
 // @author       Meta (Neural Collective)
@@ -33,7 +33,7 @@
  *
  * What it changes, and only after you press twice
  *   The first press shows the change: which road, what it is now and what it will be. The second press makes it.
- *   - one road at a time: its names, Street to None, road type, speed limit, unpaved
+ *   - one road at a time: its names, Street to None, road type, speed limit, unpaved, and the height and name of a bridge
  *   - one road at one junction: allows its turns there, when all of them are off
  *   - cuts one road at the place you click, or a loop into 3 parts
  *   - splits one two-way road into two one-way roads side by side
@@ -214,6 +214,43 @@ const RoadCheckCore = (() => {
     const u = ((c[0] - a[0]) * r[1] - (c[1] - a[1]) * r[0]) / den;
     if (t < 0 || t > 1 || u < 0 || u > 1) return null;
     return [a[0] + t * r[0], a[1] + t * r[1]];
+  }
+
+  /**
+   * The roads that pass over or under this one, with no junction between them.
+   * A place within 1.5 m of an end is left out: there the roads meet.
+   * @returns {{id, level, streetId}[]} level: the height of the other road, 0 is the ground
+   */
+  function crossingsOf(road, segments) {
+    const proj = projector(...road.geometry.coordinates[0]);
+    const line = road.geometry.coordinates.map(proj.to);
+    const box = bboxOf(line);
+    const out = [];
+    for (const s of segments) {
+      if (s.id === road.id || s.isDrivable === false || !(s.geometry?.coordinates?.length > 1)) continue;
+      const other = s.geometry.coordinates.map(proj.to);
+      const b = bboxOf(other);
+      if (b[0] > box[2] || b[2] < box[0] || b[1] > box[3] || b[3] < box[1]) continue;
+      const ends = [line[0], line[line.length - 1], other[0], other[other.length - 1]];
+      const meets = line.some((_, i) => i && other.some((__, j) => {
+        const p = j && segmentIntersection(line[i - 1], line[i], other[j - 1], other[j]);
+        return p && !ends.some((e) => distance(e, p) < 1.5);
+      }));
+      if (meets) out.push({ id: s.id, level: s.elevationLevel || 0, streetId: s.primaryStreetId ?? null });
+    }
+    return out;
+  }
+
+  /**
+   * What "set as bridge" would do: one step above the roads at the same height, as Waze's guide says.
+   * @returns {{to}|{why}} why: 'done' when the heights already differ, 'byHand' when a person has to work it out
+   */
+  function bridgeLevel(level, crossings) {
+    const to = level + 1;
+    if (level < 0) return { why: 'byHand' }; // a tunnel
+    if (crossings.length ? crossings.every((x) => x.level !== level) : level > 0) return { why: 'done' };
+    if (to > 5 || crossings.some((x) => x.level === to)) return { why: 'byHand' }; // a road that is above now would no longer be
+    return { to };
   }
 
   function bboxOf(line) {
@@ -599,6 +636,7 @@ const RoadCheckCore = (() => {
       noSpeed: (s) => (!s.isBtoA && s.fwdSpeedLimit == null) || (!s.isAtoB && s.revSpeedLimit == null),
       deadEnd: (s) => s.fromNodeId !== s.toNodeId && (alone(s.fromNodeId) || alone(s.toNodeId)),
       unpaved: (s) => s.flagAttributes?.unpaved === true,
+      raised: (s) => !!s.elevationLevel,
       // Only roads that already have a main name: one with no name at all is in noName
       noKhmer: (s) => !!streetById.get(s.primaryStreetId)?.name && ![s.primaryStreetId, ...(s.alternateStreetIds || [])].some((id) => KHMER.test(streetById.get(id)?.name || '')),
       locked: (s) => rank != null && lockOf(s) > rank,
@@ -941,7 +979,7 @@ const RoadCheckCore = (() => {
       }))].map((row) => row.map(cell).join('\t')).join('\n');
   }
 
-  return { placeInLink, itemsFromRows, itemsFromText, itemsFromXlsx, listFrom, pickItems, listSheet, roadNear, validDay, nextStep, legState, guideStatus, guideRequest, guideSheet, schoolsOf, metresApart, schoolStatus, pickSchools, aroundSchool, schoolSheet, tidyName, scriptOf, writeInFull, khmerFor, englishFor, splitName, toKhmerDigits, lockOf, dayKey, check, pick, sentToday, carriageways, pointAlong, metresOf, cutAt, projector, nearestOnLine, segmentIntersection, DEFAULTS, ORDER };
+  return { placeInLink, itemsFromRows, itemsFromText, itemsFromXlsx, listFrom, pickItems, listSheet, roadNear, validDay, nextStep, legState, guideStatus, guideRequest, guideSheet, schoolsOf, metresApart, schoolStatus, pickSchools, aroundSchool, schoolSheet, tidyName, scriptOf, writeInFull, khmerFor, englishFor, splitName, toKhmerDigits, lockOf, dayKey, check, pick, sentToday, carriageways, pointAlong, metresOf, cutAt, crossingsOf, bridgeLevel, projector, nearestOnLine, segmentIntersection, DEFAULTS, ORDER };
 })();
 
 /* SCHOOLS START */
@@ -1076,7 +1114,7 @@ const ROAD_CHECK_TEXT = {
     remove: 'លុប',
     typeHint: 'សម្រាប់ច្រកតូច ឬផ្លូវធំ សូមសួរអ្នកកែកម្រិតខ្ពស់មុន។',
     colorsIntro: 'ដាក់ពណ៌ផ្លូវលើអេក្រង់ ដើម្បីឃើញអ្វីដែលនៅខ្វះ។',
-    colors: { off: 'បិទពណ៌', problems: 'ផ្លូវដែលមានបញ្ហា', noName: 'គ្មានឈ្មោះ', noKhmer: 'គ្មានឈ្មោះខ្មែរ', noSpeed: 'គ្មានល្បឿនកំណត់', deadEnd: 'ផ្លូវទាល់', unpaved: 'ផ្លូវដី', locked: 'សោខ្ពស់ជាងកម្រិតខ្ញុំ' },
+    colors: { off: 'បិទពណ៌', problems: 'ផ្លូវដែលមានបញ្ហា', noName: 'គ្មានឈ្មោះ', noKhmer: 'គ្មានឈ្មោះខ្មែរ', noSpeed: 'គ្មានល្បឿនកំណត់', deadEnd: 'ផ្លូវទាល់', unpaved: 'ផ្លូវដី', raised: 'ស្ពាន និងផ្លូវក្រោមដី', locked: 'សោខ្ពស់ជាងកម្រិតខ្ញុំ' },
     colorsCount: 'ផ្លូវលើអេក្រង់៖ {n}',
     colorsKey: 'ទឹកក្រូចគឺបញ្ហាធំ។ ខៀវគឺបញ្ហាតូច។ មើលព័ត៌មានលម្អិតក្នុងផ្ទាំង «បញ្ហា»។',
     colorsMany: 'មានផ្លូវច្រើនពេក។ សូមពង្រីកផែនទី។',
@@ -1205,14 +1243,52 @@ const ROAD_CHECK_TEXT = {
     startWords: 'រៀនម្ដងមួយជំហាន ហើយ Script គូសចំណាំឱ្យអ្នក។ បានធ្វើ {n} ក្នុង {m}។',
     startGo: 'បើកជំហានដំបូង',
     startHide: 'មិនបាច់ទេ',
-    newsTitle: 'មានអ្វីថ្មីក្នុងកំណែ 4.4',
-    news: 'កំណែនេះដាក់ការប្រុងប្រយ័ត្នជាមុន។ ប៊ូតុងកែនីមួយៗបង្ហាញតម្លៃចាស់ និងថ្មីសិន ហើយកែតែពេលអ្នកបញ្ជាក់។ Script រំលឹកឱ្យរក្សាទុកក្រោយការកែ 5 ហើយប្រាប់បើការរក្សាទុកមិនបានសម្រេច។ ផ្ទាំង «សំណើ» មានបញ្ជីពិនិត្យខ្លួនឯង និងសារប្រាប់ក្រុម ពេលអ្នកធ្វើខុស។ អ្នកប្រើ Mac ឃើញគ្រាប់ចុចរបស់ Mac។ បញ្ជីសាលាត្រូវបានដកចេញសិន រហូតដល់ដឹងថា Waze ទទួលយកប្រភពទិន្នន័យនេះ។ ការកំណត់ និងចម្លើយចាស់របស់អ្នកនៅដដែល។',
+    newsTitle: 'មានអ្វីថ្មីក្នុងកំណែ 4.5',
+    news: 'ផ្ទាំង «កែផ្លូវ» មានផ្នែកស្ពាន។ វាបង្ហាញកម្ពស់ផ្លូវ និងផ្លូវដែលឆ្លងកាត់ ហើយអាចដំឡើងផ្លូវខាងលើមួយកម្រិត និងដាក់ឈ្មោះស្ពាន ក្រោយពេលអ្នកពិនិត្យ និងបញ្ជាក់។ ផ្ទាំង «ពណ៌» អាចបង្ហាញស្ពាន និងផ្លូវក្រោមដី។ ការកំណត់ និងចម្លើយចាស់របស់អ្នកនៅដដែល។',
     newsOk: 'យល់ហើយ',
     practiceOn: 'Practice mode៖ អ្វីៗនៅទីនេះមិនត្រូវបានរក្សាទុកទេ។ សាកល្បងដោយសេរី។',
     // Edit
     thisRoad: 'ផ្លូវដែលបានជ្រើសរើស',
     noName: 'គ្មានឈ្មោះ',
     levelNow: 'កម្រិត {n}',
+    ground: 'លើដី (Ground)',
+    raised: 'ខ្ពស់ជាងដី (កម្រិត {n})',
+    under: 'ក្រោមដី (កម្រិត -{n})',
+    rowHeight: 'កម្ពស់ (Elevation)',
+    rowCross: 'ឆ្លងកាត់',
+    bridgeTitle: 'ស្ពាន',
+    bridgeOpen: 'ផ្លូវនេះនៅលើស្ពាន',
+    bridgeHeight: 'កម្ពស់ឥឡូវ៖ {level}',
+    bridgeCross: 'ផ្លូវដែលឆ្លងកាត់ ដោយគ្មានចំណុចប្រសព្វ៖',
+    crossSame: '{name}៖ កម្ពស់ដូចគ្នា',
+    crossBelow: '{name}៖ នៅក្រោមផ្លូវនេះ',
+    crossAbove: '{name}៖ នៅលើផ្លូវនេះ',
+    bridgeSame: 'ផ្លូវឆ្លងកាត់គ្នាត្រូវមានកម្ពស់ខុសគ្នា។ ដំឡើងតែផ្លូវដែលនៅខាងលើ។',
+    bridgeDone: 'កម្ពស់ខុសគ្នារួចហើយ។ សូមមើលថាផ្លូវណានៅខាងលើពិត។',
+    bridgeByHand: 'មានផ្លូវច្រើនកម្រិតនៅទីនេះ។ សូមកំណត់ Elevation ដោយខ្លួនឯងក្នុង Waze ឬសួរអ្នកកែជាន់ខ្ពស់។',
+    bridgeNone: 'មិនឃើញផ្លូវផ្សេងឆ្លងកាត់ទេ ក្នុងផ្នែកផែនទីដែលបានផ្ទុក។ បើស្ពានឆ្លងតែទឹក សូមសួរសហគមន៍ ថាត្រូវប្ដូរកម្ពស់ឬទេ។',
+    bridgeEnds: 'ចុងផ្លូវភ្ជាប់ជាមួយ៖ {names}។ បើរថយន្តមិនអាចបត់ចូលផ្លូវណាមួយបានពិតទេ ការភ្ជាប់នោះខុស។ សូមសួរអ្នកកែជាន់ខ្ពស់។',
+    bridgeGo: 'មើលកម្ពស់ថ្មី មុនដាក់',
+    bridgeAsk: 'ដាក់ផ្លូវនេះជាស្ពាន?',
+    didBridge: 'កម្ពស់ផ្លូវ៖ {level}',
+    warnBridge: 'បញ្ជាក់តែពេលផ្លូវនេះនៅខាងលើពិត។ ផ្លូវខាងក្រោមមិនប្ដូរទេ។',
+    warnBridgeAll: 'កំណាត់ផ្លូវទាំងមូលទទួលកម្ពស់នេះ។ នេះជារឿងធម្មតា។ កុំកាត់ផ្លូវ គ្រាន់តែដើម្បីប្ដូរកម្ពស់។',
+    warnBridgeCut: 'ផ្លូវនេះជាស្ពាន។ កុំកាត់ គ្រាន់តែដើម្បីប្ដូរកម្ពស់។',
+    warnBridgeSplit: 'ផ្លូវនេះជាស្ពាន។ បំបែកតែពេលមានរបាំង ឬខណ្ឌកណ្ដាលពិត ឬមានស្ពានពីរដាច់គ្នា។',
+    bridgeName: 'ឈ្មោះផ្លូវការរបស់ស្ពាន',
+    bridgeNameHint: 'បើផ្លូវមានឈ្មោះហើយ ឈ្មោះផ្លូវនៅជាឈ្មោះចម្បង ហើយឈ្មោះស្ពានក្លាយជាឈ្មោះទីពីរ។ បើផ្លូវគ្មានឈ្មោះ ឈ្មោះស្ពានក្លាយជាឈ្មោះចម្បង។ Waze មិនទាន់មានច្បាប់ផ្លូវការសម្រាប់ស្ពាននៅកម្ពុជា ដែលយើងរកឃើញទេ។',
+    bridgeEn: 'ឈ្មោះស្ពានជាអង់គ្លេស',
+    bridgeKm: 'ឈ្មោះស្ពានជាខ្មែរ',
+    bridgeNameGo: 'មើលឈ្មោះស្ពាន មុនដាក់',
+    bridgeNameAsk: 'ដាក់ឈ្មោះស្ពាន?',
+    rowAlso: 'ឈ្មោះទីពីរ',
+    didBridgeName: 'ឈ្មោះស្ពាន {name}',
+    warnBridgeName: 'ប្រើតែឈ្មោះដែលអ្នកបានឃើញលើស្លាកនៅស្ពាន ឬដឹងច្បាស់។ កុំចម្លងពី Google Maps ឬផែនទីផ្សេង។',
+    warnBridgeWord: 'ឈ្មោះអង់គ្លេសគ្មានពាក្យ Bridge ឬឈ្មោះខ្មែរគ្មានពាក្យ ស្ពាន។ សូមពិនិត្យម្ដងទៀត។',
+    warnBridgeKeep: 'ឈ្មោះផ្លូវ «{old}» នៅជាឈ្មោះចម្បងដដែល។',
+    warnBridgeMain: 'បើផ្លូវនេះមានឈ្មោះ ឬលេខផ្ទាល់ខ្លួន សូមបោះបង់ ហើយដាក់ឈ្មោះផ្លូវជាមុនសិន។',
+    bridgeGuide: 'មគ្គុទ្ទេសក៍ស្ពានរបស់ Waze',
+    bridgePlace: 'ទីកន្លែងប្រភេទស្ពាន',
     lockedNote: 'ផ្លូវនេះចាក់សោកម្រិត {n} ហើយអ្នកជាកម្រិត {m}។ អ្នកមិនអាចកែវាដោយខ្លួនឯងបានទេ។ សូមសុំឱ្យគេបើកសោ។',
     copyUnlock: 'ចម្លងសារសុំបើកសោ',
     unlockPage: 'កន្លែងសុំបើកសោ',
@@ -1406,7 +1482,7 @@ const ROAD_CHECK_TEXT = {
       ['ល្បឿនកំណត់', 'ប្ដូរទៅ km/h មុនសិន។ ដាក់ល្បឿនតាមស្លាកសញ្ញា ហើយពិនិត្យទិសទាំងពីរ។', ['មើលស្លាកដោយផ្ទាល់ ឬក្នុង Street View។ មើលកាលបរិច្ឆេទរូបថតផង។', 'កាត់ផ្លូវត្រង់កន្លែងដែលល្បឿនប្ដូរ។', 'បើគ្មានស្លាក សូមអាន «ច្បាប់កម្ពុជា» ហើយកុំស្មាន។']],
       ['គូរឱ្យសាមញ្ញ', 'ចំណុចតិច ធ្វើឱ្យផ្លូវស្អាត និងងាយកែ។ មិនបាច់គូរតាមគ្រប់កោងតូចៗទេ។', ['លុបចំណុចដែលមិនចាំបាច់៖ ដាក់កណ្ដុរលើវា រួចចុច D។', 'កុំបំបែកផ្លូវជាពីរ បើចន្លោះកណ្ដាលតូចជាង 5 ម៉ែត្រ។']],
       ['កាត់ និងបំបែកផ្លូវ', 'កាត់ផ្លូវពេលឈ្មោះ ប្រភេទ ឬល្បឿនប្ដូរនៅពាក់កណ្ដាលផ្លូវ។ បំបែកជាផ្លូវឯកទិសពីរ តែពេលមានខណ្ឌកណ្ដាលពិតប្រាកដ។', ['ចុច Alt + C រួចចុចលើផ្លូវត្រង់កន្លែងកាត់។', 'ក្រោយបំបែក សូមពិនិត្យការបត់នៅចុងទាំងពីរ។']],
-      ['ស្ពាន', 'ផ្លូវដែលឆ្លងពីលើគ្នា មិនត្រូវមានចំណុចប្រសព្វទេ។', ['ជ្រើសរើសផ្លូវលើស្ពាន រួចដាក់ Elevation ជា 1។', 'ផ្លូវខាងក្រោមនៅ Ground។']],
+      ['ស្ពាន', 'ផ្លូវដែលឆ្លងពីលើគ្នា មិនត្រូវមានចំណុចប្រសព្វទេ។', ['ជ្រើសរើសផ្លូវលើស្ពាន រួចបើកផ្ទាំង «កែផ្លូវ» ហើយមើលផ្នែក «ស្ពាន»។', 'ផ្លូវខាងលើត្រូវខ្ពស់ជាងមួយកម្រិត។ បើផ្លូវខាងក្រោមនៅ Ground ផ្លូវលើស្ពានប្រើ 1។', 'កុំកាត់ផ្លូវ គ្រាន់តែដើម្បីប្ដូរកម្ពស់។', 'ដាក់ឈ្មោះស្ពានតែពេលអ្នកដឹងច្បាស់។ ឈ្មោះផ្លូវនៅជាឈ្មោះចម្បង។', 'ស្ពានល្បីដែលមានឈ្មោះ ក៏អាចបន្ថែមជាទីកន្លែង (Place) ប្រភេទ Bridge ដែរ។']],
       ['ផ្លូវវិលជុំ និងរង្វង់មូល', 'ផ្លូវវិលជុំត្រូវមានយ៉ាងតិច 3 កំណាត់។ កំណាត់នីមួយៗយ៉ាងតិច 5 ម៉ែត្រ។', ['សម្រាប់រង្វង់មូលពិត សូមចុច O រួចគូររង្វង់មូលរបស់ Waze។', 'សម្រាប់ផ្លូវវិលជុំក្នុងបុរី សូមបន្ថែមចំណុចប្រសព្វ ឱ្យបាន 3 កំណាត់។']],
       ['កុំលុបផ្លូវចាស់', 'ការលុបផ្លូវធ្វើឱ្យបាត់ទិន្នន័យល្បឿនរបស់វា។ បើអាច សូមកែផ្លូវចាស់ ជំនួសការគូរថ្មី។', ['អូសផ្លូវចាស់ទៅទីតាំងត្រឹមត្រូវ។', 'កែឈ្មោះ និងទិសដៅ។', 'លុបតែពេលផ្លូវនោះពិតជាគ្មាន។']],
       ['ផ្លូវចាក់សោ', 'ផ្លូវធំៗត្រូវចាក់សោ ដើម្បីការពារកំហុស។ បើសោខ្ពស់ជាងកម្រិតអ្នក អ្នកអាចសុំឱ្យគេបើក។', ['ជ្រើសរើសផ្លូវ រួចមើលកម្រិតសោក្នុងផ្ទាំង «កែផ្លូវ»។', 'ចុច «ចម្លងសារសុំបើកសោ» រួចសរសេរហេតុផល។', 'បិទភ្ជាប់សារក្នុងវេទិកា Waze កម្ពុជា។']],
@@ -1599,7 +1675,7 @@ const ROAD_CHECK_TEXT = {
     remove: 'Remove',
     typeHint: 'For a narrow alley or a main road, ask a senior editor first.',
     colorsIntro: 'Color the roads on screen to see what is missing.',
-    colors: { off: 'Colors off', problems: 'Roads with a problem', noName: 'No name', noKhmer: 'No Khmer name', noSpeed: 'No speed limit', deadEnd: 'Dead end', unpaved: 'Unpaved', locked: 'Locked above my level' },
+    colors: { off: 'Colors off', problems: 'Roads with a problem', noName: 'No name', noKhmer: 'No Khmer name', noSpeed: 'No speed limit', deadEnd: 'Dead end', unpaved: 'Unpaved', raised: 'Bridges and tunnels', locked: 'Locked above my level' },
     colorsCount: 'Roads on screen: {n}',
     colorsKey: 'Orange is serious, blue is minor. The Problems tab has the details.',
     colorsMany: 'Too many roads. Zoom in.',
@@ -1728,14 +1804,52 @@ const ROAD_CHECK_TEXT = {
     startWords: 'Learn one step at a time. The script ticks each one for you. Done: {n} of {m}.',
     startGo: 'Open the first steps',
     startHide: 'No thanks',
-    newsTitle: 'New in version 4.4',
-    news: 'This version puts care first. Each button that changes the map now shows the old and new values, and changes nothing until you confirm. The script reminds you to save after 5 edits, and tells you when a save didn’t work. The Review tab has a self-check, and a message for the team when you made a mistake. Mac users see the Mac keys. The list of schools is out until it is clear that Waze accepts its data source. Your settings and old answers are kept.',
+    newsTitle: 'New in version 4.5',
+    news: 'The Edit tab has a Bridge part. It shows the height of a road and the roads that cross it. After you check and confirm, it can raise the road on top by one level and add the bridge’s name. The Colors tab can show bridges and tunnels. Your settings and old answers are kept.',
     newsOk: 'Got it',
     practiceOn: 'Practice mode: nothing here is saved, so try anything.',
     // Edit
     thisRoad: 'Selected road',
     noName: 'No name',
     levelNow: 'Level {n}',
+    ground: 'Ground',
+    raised: 'Above ground (level {n})',
+    under: 'Below ground (level -{n})',
+    rowHeight: 'Height (Elevation)',
+    rowCross: 'Crosses',
+    bridgeTitle: 'Bridge',
+    bridgeOpen: 'This road is on a bridge',
+    bridgeHeight: 'Height now: {level}',
+    bridgeCross: 'Roads that cross it with no junction:',
+    crossSame: '{name}: same height',
+    crossBelow: '{name}: below this road',
+    crossAbove: '{name}: above this road',
+    bridgeSame: 'Roads that cross need different heights. Raise only the road that is on top.',
+    bridgeDone: 'The heights already differ. Check that the right road is on top.',
+    bridgeByHand: 'Roads on several levels meet here. Set Elevation yourself in Waze, or ask a senior editor.',
+    bridgeNone: 'No other road crosses it in the part of the map that is loaded. If the bridge crosses only water, ask your community whether to change the height.',
+    bridgeEnds: 'Its ends are joined to: {names}. If a car can’t really turn into one of them, that join is wrong. Ask a senior editor.',
+    bridgeGo: 'Review the new height',
+    bridgeAsk: 'Set this road as a bridge?',
+    didBridge: 'height is {level}',
+    warnBridge: 'Confirm only if this road is really the one on top. The roads below don’t change.',
+    warnBridgeAll: 'The whole road part gets this height. That is normal. Don’t cut a road only to change its height.',
+    warnBridgeCut: 'This road is a bridge. Don’t cut it only to change the height.',
+    warnBridgeSplit: 'This road is a bridge. Split it only if it has a real barrier or middle strip, or is two separate bridges.',
+    bridgeName: 'Official name of the bridge',
+    bridgeNameHint: 'If the road has a name, that stays the main name and the bridge’s name becomes an alternate name. If it has none, the bridge’s name becomes the main name. We found no official Waze rule for bridge names in Cambodia.',
+    bridgeEn: 'Bridge name in English',
+    bridgeKm: 'Bridge name in Khmer',
+    bridgeNameGo: 'Review the bridge name',
+    bridgeNameAsk: 'Add the bridge’s name?',
+    rowAlso: 'Alternate name',
+    didBridgeName: 'bridge name is {name}',
+    warnBridgeName: 'Use only a name you have seen on a sign at the bridge or know for sure. Don’t copy it from Google Maps or another map.',
+    warnBridgeWord: 'The English name has no “Bridge”, or the Khmer name has no “ស្ពាន”. Please check it again.',
+    warnBridgeKeep: 'The road name “{old}” stays the main name.',
+    warnBridgeMain: 'If this road has its own name or number, cancel and add the road’s name first.',
+    bridgeGuide: 'Waze’s guide to bridges',
+    bridgePlace: 'Bridge as a place',
     lockedNote: 'This road is locked at level {n} and you are level {m}, so you can’t edit it yourself. Ask for it to be unlocked.',
     copyUnlock: 'Copy an unlock request',
     unlockPage: 'Where to ask',
@@ -1928,7 +2042,7 @@ const ROAD_CHECK_TEXT = {
       ['Speed limits', 'Switch to km/h first. Use the speed on the sign, and check both directions.', ['See the sign yourself or in Street View. Check the date of the photo too.', 'Cut the road where the speed changes.', 'If there is no sign, read “Cambodia” and don’t guess.']],
       ['Keep it simple', 'Fewer points make a clean road that is easy to fix. You don’t need to follow every small bend.', ['Remove a point you don’t need: hold the mouse over it and press D.', 'Don’t split a road in two if the middle strip is under 5 m wide.']],
       ['Cut and split', 'Cut a road where its name, type or speed changes part way. Split it into two one-way roads only when a real strip divides it.', ['Press Alt + C, then click the road where you want the cut.', 'After a split, check the turns at both ends.']],
-      ['Bridges', 'Roads that pass over each other need no junction.', ['Select the road on the bridge and set Elevation to 1.', 'Leave the road below at Ground.']],
+      ['Bridges', 'Roads that pass over each other need no junction.', ['Select the road on the bridge, open the Edit tab and look at the Bridge part.', 'The road on top needs to be one level higher. If the road below is at Ground, the bridge is 1.', 'Don’t cut a road only to change its height.', 'Add the bridge’s name only if you are sure of it. The road’s own name stays the main name.', 'A well-known bridge with a name can also be added as a Place, category Bridge.']],
       ['Loops and roundabouts', 'A loop needs at least 3 parts, each at least 5 m long.', ['For a real roundabout, press O and draw Waze’s own roundabout.', 'For a loop road in a borey, add junctions until it has 3 parts.']],
       ['Keep old roads', 'Deleting a road loses its speed history. Where you can, fix the old road instead of drawing a new one.', ['Drag the old road to the right place.', 'Fix its name and direction.', 'Delete it only when no road is there in real life.']],
       ['Locked roads', 'Main roads are locked to protect them from mistakes. If the lock is above your level, you can ask for it to be opened.', ['Select the road and see its lock level in the Edit tab.', 'Press “Copy an unlock request” and write your reason.', 'Paste it into the Waze Cambodia forum.']],
@@ -2023,12 +2137,12 @@ function startRoadCheck() {
   const MAX_COLORED = 1500;
   const CUT_LAYER = 'Road Check cut';
   const GAPS = [5, 6, 8, 10, 12, 15, 20, 25, 30];
-  const COLORS = { high: '#e8710a', low: '#0a66c2', noName: '#8e24aa', noKhmer: '#3949ab', noSpeed: '#d81b60', deadEnd: '#00838f', unpaved: '#8d5524', locked: '#c62828' };
+  const COLORS = { high: '#e8710a', low: '#0a66c2', noName: '#8e24aa', noKhmer: '#3949ab', noSpeed: '#d81b60', deadEnd: '#00838f', unpaved: '#8d5524', raised: '#00695c', locked: '#c62828' };
   const ROAD_TYPES = [1, 2, 22, 17, 20, 8]; // streets only: bigger roads need a senior editor
   const SPEEDS = [20, 30, 40, 50, 60, 70, 80, 90, 100];
   const ALL_CHECKS = RoadCheckCore.ORDER;
-  const COLOR_MODES = ['off', 'problems', 'noName', 'noKhmer', 'noSpeed', 'deadEnd', 'unpaved', 'locked'];
-  const NEWS = 4.4; // raise this when a version has news to show
+  const COLOR_MODES = ['off', 'problems', 'noName', 'noKhmer', 'noSpeed', 'deadEnd', 'unpaved', 'raised', 'locked'];
+  const NEWS = 4.5; // raise this when a version has news to show
   const SIZES = [1, 1.15, 1.3];
   const STEPS = Object.keys(TEXTS.en.path);
   const CHECKS = Object.keys(TEXTS.en.checks);
@@ -2037,6 +2151,8 @@ function startRoadCheck() {
     forum: 'https://www.waze.com/discuss/c/editors/cambodia/4161',
     unlock: 'https://www.waze.com/discuss/c/editors/cambodia/unlock-requests/4162',
     wiki: 'https://www.waze.com/discuss/c/wazeopedia/communityhub-wazeopedia/map-editing-guides/5261',
+    bridge: 'https://www.waze.com/discuss/t/overpasses-underpasses-and-bridges/378600',
+    bridgePlace: 'https://www.waze.com/discuss/t/bridge-places/378636',
     training: 'https://sites.google.com/view/wazertowazer/home',
     script: 'https://github.com/im4tta/wazehelper/issues',
     odc: 'https://greasyfork.org/scripts/612920',
@@ -2123,7 +2239,7 @@ function startRoadCheck() {
   };
 
   const state = { sdk: null, findings: [], open: false, tab: 'check', why: null, active: null, imperial: false, status: 'wait', layer: false, cutLayer: false, cutting: false, segments: [], colorLayer: false, colorCount: 0, selected: [], road: null, draft: {}, types: [], reviews: [], user: null, toast: null,
-    all: [], own: [], kind: '', at: 0, practice: false, unsaved: null, pending: 0, address: null, form: null, near: [], sources: new Set(), part: 'path', query: '', lesson: null, step: null, profile: null,
+    all: [], own: [], kind: '', at: 0, practice: false, unsaved: null, pending: 0, address: null, form: null, near: [], bridge: null, sources: new Set(), part: 'path', query: '', lesson: null, step: null, profile: null,
     ask: null, before: null, foreign: false, broken: false, saveFailed: false, made: [], lastRoad: null, checks: new Set(), taken: [], reportOf: '', reportWords: '', reported: new Set(),
     school: null, scAt: 0, scFrom: null, scQuery: '', scWaze: null, scFive: false, scDir: 'a', scLayer: false, scDrawn: '', scBox: null,
     lists: savedLists(), liAt: null, liPlace: 0, liFrom: null, liQuery: '', liNear: null, liPaste: false, liText: '', liDrop: false, liLayer: false, liDrawn: '' };
@@ -2233,6 +2349,7 @@ function startRoadCheck() {
     .tool h3 { margin-top: 0; }
     .ask { margin: 0 0 12px; padding: 10px 12px; border: 2px solid #d81b60; border-radius: 8px; background: #fff; }
     .ask h3 { margin: 0 0 4px; }
+    .cross { margin: 2px 0 6px; padding-left: 18px; }
     .ask ul { margin: 6px 0; padding: 0; list-style: none; }
     .ask li { padding: 4px 0; border-top: 1px solid #eef1f4; overflow-wrap: anywhere; }
     .ask li span { display: block; font-size: 12.5px; color: #52606d; }
@@ -3339,6 +3456,7 @@ function startRoadCheck() {
     else {
       renderNow(body, road);
       renderName(body, road);
+      renderBridge(body, road);
     }
     renderSetup(body, road);
     renderCut(body, road);
@@ -3351,7 +3469,7 @@ function startRoadCheck() {
     const names = [state.address?.main, ...(state.address?.alts || []).map((x) => x.name)].filter(Boolean);
     body.append(
       el('div', { class: 'now' }, el('span', { class: 'small' }, t('thisRoad')), el('b', {}, names.join(' · ') || t('noName')),
-        [state.address?.city, typeName(road.roadType), speeds, road.flagAttributes?.unpaved ? t('unpaved') : t('paved'), t('levelNow', { n: lock + 1 })].filter(Boolean).join(' · ')),
+        [state.address?.city, typeName(road.roadType), speeds, road.flagAttributes?.unpaved ? t('unpaved') : t('paved'), road.elevationLevel && say(heightOf(road.elevationLevel)), t('levelNow', { n: lock + 1 })].filter(Boolean).join(' · ')),
     );
     const last = lastEdit(road);
     if (last) body.append(el('p', { class: 'small', style: 'margin:-6px 0 10px' }, t('lastEdit', { who: last.who, date: dayOf(last.at) })));
@@ -3418,9 +3536,121 @@ function startRoadCheck() {
     );
   }
 
+  /* ---- a bridge: its height, the roads it crosses, its name ---- */
+  const heightOf = (level) => (level ? [level > 0 ? 'raised' : 'under', { n: Math.abs(level) }] : ['ground']);
+
+  function renderBridge(body, road) {
+    const { bridge } = state;
+    if (!bridge) return;
+    const level = road.elevationLevel || 0;
+    const box = el('section', { class: 'tool' }, el('h3', {}, t('bridgeTitle')));
+    body.append(box);
+    if (!bridge.open && !level && !bridge.crossings.length) {
+      box.append(button(t('bridgeOpen'), () => { bridge.open = true; render(); }, { class: 'wide', 'data-k': 'bridge-open' }));
+      return;
+    }
+    const { to, why } = RoadCheckCore.bridgeLevel(level, bridge.crossings);
+    const line = (x) => el('li', {}, t(x.level === level ? 'crossSame' : x.level < level ? 'crossBelow' : 'crossAbove', { name: x.name || t('noName') }));
+    const field = (key, label, example) =>
+      el('label', { class: 'fieldtext' }, el('span', {}, label), el('input', { type: 'text', lang: key, 'data-k': `bridge-${key}`, autocomplete: 'off', spellcheck: 'false', placeholder: t('namePlace', { name: example }), value: bridge[key], oninput: (e) => { bridge[key] = e.target.value; } }));
+    box.append(
+      ...[
+        el('p', { style: 'margin:0 0 6px' }, t('bridgeHeight', { level: say(heightOf(level)) })),
+        bridge.crossings.length && el('p', { class: 'small', style: 'margin:0' }, t('bridgeCross')),
+        bridge.crossings.length && el('ul', { class: 'cross' }, bridge.crossings.slice(0, 8).map(line)),
+        el('p', { class: to && bridge.crossings.length ? 'warnline' : 'small', style: 'margin:0 0 8px' }, t(why === 'byHand' ? 'bridgeByHand' : !bridge.crossings.length ? 'bridgeNone' : why ? 'bridgeDone' : 'bridgeSame')),
+        to && button(t('bridgeGo'), () => setBridge(road.id), { class: 'main wide', 'data-k': 'bridge-go' }),
+        bridge.ends.length && el('p', { class: 'small', style: 'margin:8px 0 0' }, t('bridgeEnds', { names: bridge.ends.join(', ') })),
+        el('h3', { style: 'margin-top:12px' }, t('bridgeName')),
+        el('p', { class: 'small', style: 'margin:0 0 6px' }, t('bridgeNameHint')),
+        field('en', t('bridgeEn'), 'Chroy Changvar Bridge'), field('km', t('bridgeKm'), 'ស្ពានជ្រោយចង្វារ'),
+        button(t('bridgeNameGo'), () => nameBridge(road.id), { class: 'main wide', 'data-k': 'bridge-name-go' }),
+        el('p', { class: 'small', style: 'margin:8px 0 0' }, link(LINKS.bridge, t('bridgeGuide')), ' · ', link(LINKS.bridgePlace, t('bridgePlace'))),
+      ].filter(Boolean),
+    );
+  }
+
+  /** The roads that cross this one, with their names, as they are at this moment. */
+  async function crossingsNow(road) {
+    const { Segments } = state.sdk.DataModel;
+    const list = RoadCheckCore.crossingsOf(road, await Segments.getAll());
+    return Promise.all(list.map(async (x) => ({ ...x, name: (await quietly(() => Segments.getAddress({ segmentId: x.id }), null))?.street?.name || '' })));
+  }
+
+  /** One step above the roads at the same height. The roads below stay as they are. */
+  function setBridge(segmentId) {
+    const { Segments } = state.sdk.DataModel;
+    return propose(
+      async () => {
+        const now = await roadNow(segmentId);
+        const level = now.road.elevationLevel || 0;
+        const crossings = await crossingsNow(now.road);
+        const { to, why } = RoadCheckCore.bridgeLevel(level, crossings);
+        if (!to) stop(why === 'done' ? 'bridgeDone' : 'bridgeByHand');
+        const names = [...new Set(crossings.map((x) => x.name))].map((x) => x || ['noName']);
+        return {
+          ...now, ids: [segmentId], to, title: ['bridgeAsk'], done: ['didBridge', { level: to }],
+          rows: [[['rowHeight'], heightOf(level), heightOf(to)], names.length && [['rowCross'], '', { both: names }]].filter(Boolean),
+          warn: [...now.warn, ['warnBridge'], !crossings.length && ['bridgeNone'], ['warnBridgeAll']].filter(Boolean),
+          seen: [now.seen, crossings],
+        };
+      },
+      async ({ road, to }) => {
+        await Segments.updateSegment({ segmentId, elevationLevel: to });
+        const now = await Segments.getById({ segmentId });
+        if (now.elevationLevel !== to || !sameRoad(now, road, KEPT.filter((k) => k !== 'elevationLevel'))) stop('notRight');
+      },
+    );
+  }
+
+  /** A road that has a name keeps it as the main name, and the bridge's names become alternate names. */
+  function nameBridge(segmentId) {
+    return propose(
+      async () => {
+        const [en, km] = [state.bridge?.en, state.bridge?.km].map(RoadCheckCore.tidyName);
+        if (!en && !km) stop('chooseFirst');
+        if (/km|both/.test(RoadCheckCore.scriptOf(en))) stop('nameWrongEn');
+        if (km && !/km|both/.test(RoadCheckCore.scriptOf(km))) stop('nameWrongKm');
+        if (!en) stop('nameNeedEn');
+        const now = await roadNow(segmentId);
+        const { city, guess } = await cityFor(segmentId);
+        if (!city) stop('nameNoCity');
+        const old = now.address?.street?.name || '';
+        const has = [old, ...(now.address?.altStreets || []).map((x) => (x.street || x)?.name)];
+        const add = [old && en, km].filter((x) => x && !has.includes(x));
+        if (old && !add.length) stop('same');
+        return {
+          ...now, ids: [segmentId], city, main: old ? null : en, add, title: ['bridgeNameAsk'], done: ['didBridgeName', { name: [en, km].filter(Boolean).join(' · ') }],
+          rows: [!old && [['nameEn'], ['noName'], en], ...add.map((x) => [['rowAlso'], '', x]), guess && city.name && [['rowCity'], ['notSet'], city.name]].filter(Boolean),
+          warn: [...now.warn, ['warnBridgeName'], old ? ['warnBridgeKeep', { old }] : ['warnBridgeMain'], (!/bridge/i.test(en) || (km && !km.includes('ស្ពាន'))) && ['warnBridgeWord'], guess && city.name && ['warnCity', { city: city.name }]].filter(Boolean),
+          seen: [now.seen, en, km, city.id],
+        };
+      },
+      (plan) => putNames(segmentId, plan),
+    );
+  }
+
+  /** Writes names on one road. main: null keeps the main name. drop: an alternate name that a new one replaces. */
+  async function putNames(segmentId, { road, city, main, add, drop = null }) {
+    const { DataModel: dm } = state.sdk;
+    const streetId = async (streetName) => ((await quietly(() => dm.Streets.getStreet({ cityId: city.id, streetName }), null)) || (await dm.Streets.addStreet({ cityId: city.id, streetName }))).id;
+    const before = road.alternateStreetIds || [];
+    const first = main == null ? road.primaryStreetId : await streetId(main);
+    const alts = before.filter((id) => id !== first && id !== drop);
+    for (const name of add) {
+      const id = await streetId(name);
+      if (id !== first && !alts.includes(id)) alts.push(id);
+    }
+    if (first === road.primaryStreetId && alts.length === before.length && alts.every((id) => before.includes(id))) stop('same');
+    await dm.Segments.updateAddress({ segmentId, addressData: { primaryStreetId: first, alternateStreetIds: alts } });
+    // Look again: a name that did not arrive, or one that went missing, takes the whole change back
+    const now = await dm.Segments.getById({ segmentId });
+    if (now.primaryStreetId !== first || !alts.every((id) => (now.alternateStreetIds || []).includes(id))) stop('notRight');
+    tick('name');
+  }
+
   /** Puts the two names on one road. Other alternate names stay. */
   function nameRoad(segmentId) {
-    const { DataModel: dm } = state.sdk;
     return propose(
       async () => {
         const en = RoadCheckCore.tidyName(state.form?.en);
@@ -3444,22 +3674,7 @@ function startRoadCheck() {
           seen: [now.seen, en, km, city.id],
         };
       },
-      async ({ road, en, km, city, oldKm }) => {
-        const streetId = async (streetName) => ((await quietly(() => dm.Streets.getStreet({ cityId: city.id, streetName }), null)) || (await dm.Streets.addStreet({ cityId: city.id, streetName }))).id;
-        const before = road.alternateStreetIds || [];
-        const main = await streetId(en);
-        const alts = before.filter((id) => id !== main && !(km && id === oldKm));
-        if (km) {
-          const id = await streetId(km);
-          if (!alts.includes(id)) alts.push(id);
-        }
-        if (main === road.primaryStreetId && alts.length === before.length && alts.every((id) => before.includes(id))) stop('same');
-        await dm.Segments.updateAddress({ segmentId, addressData: { primaryStreetId: main, alternateStreetIds: alts } });
-        // Look again: a name that did not arrive, or one that went missing, takes the whole change back
-        const now = await dm.Segments.getById({ segmentId });
-        if (now.primaryStreetId !== main || !alts.every((id) => (now.alternateStreetIds || []).includes(id))) stop('notRight');
-        tick('name');
-      },
+      ({ road, en, km, city, oldKm }) => putNames(segmentId, { road, city, main: en, add: km ? [km] : [], drop: km ? oldKm : null }),
     );
   }
 
@@ -3635,7 +3850,7 @@ function startRoadCheck() {
     at: x.at, lon: x.lon, lat: x.lat, ids: x.ids.filter((id) => id > 0),
     ...Object.fromEntries(['km', 'en'].map((lang) => [lang, `${say(x.title, lang)} (${say(x.road, lang)}): ${x.rows.map(([label, old, now]) => `${say(label, lang)}: ${[say(old, lang), say(now, lang)].filter(Boolean).join(' → ')}`).join('; ')}`])),
   });
-  const timeOf = (at, lang = settings.lang) => new Date(at).toLocaleString(lang === 'km' ? 'km-KH-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const timeOf = (at, lang = settings.lang) => dateText(at, lang, { hour: '2-digit', minute: '2-digit' });
 
   /** Both languages, because the person who can fix it may not read Khmer. */
   function reportText(x) {
@@ -3701,7 +3916,7 @@ function startRoadCheck() {
     for (const r of list.slice(0, MAX_SHOWN)) {
       const seen = settings.seen.includes(r.id);
       const counts = [r.added && t('reviewAdd', { n: r.added }), r.changed && t('reviewChange', { n: r.changed }), r.deleted && t('reviewDelete', { n: r.deleted })].filter(Boolean).join(' · ');
-      const date = r.on ? new Date(r.on).toLocaleDateString(settings.lang === 'km' ? 'km-KH-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'short' }) : '';
+      const date = r.on ? dateText(r.on) : '';
       const copyButton = el('button', { class: 'btn', type: 'button', onclick: () => copyText(reviewLink(r), copyButton) }, t('copy'));
       body.append(
         el(
@@ -3753,7 +3968,7 @@ function startRoadCheck() {
   /* ---- changes: each one is shown first, waits for a second press, and touches one road or one junction ---- */
   const SAVE_SOON = 5; // unsaved edits before the panel reminds you to save
   const SAVE_NOW = 10; // unsaved edits before its buttons wait until you have saved
-  const REASONS = ['chooseFirst', 'nameWrongEn', 'nameWrongKm', 'nameNeedEn', 'nameNoCity', 'cannotNone', 'same', 'cutNear', 'cutMiss', 'cutBusy', 'splitTwoWay', 'splitShort', 'splitBusy', 'splitLoad', 'splitLoop', 'bigRoad', 'noCount', 'saveFirst', 'saveFailed', 'broken', 'changedSince', 'notRight'];
+  const REASONS = ['bridgeDone', 'bridgeByHand', 'chooseFirst', 'nameWrongEn', 'nameWrongKm', 'nameNeedEn', 'nameNoCity', 'cannotNone', 'same', 'cutNear', 'cutMiss', 'cutBusy', 'splitTwoWay', 'splitShort', 'splitBusy', 'splitLoad', 'splitLoop', 'bigRoad', 'noCount', 'saveFirst', 'saveFailed', 'broken', 'changedSince', 'notRight'];
   const stop = (reason) => { throw new Error(reason); };
   const refuse = (error) => toast(t(REASONS.includes(error?.message) ? error.message : 'cannot'));
   let changing = false;
@@ -3900,7 +4115,15 @@ function startRoadCheck() {
 
   const lengthOf = (road) => RoadCheckCore.metresOf(road.geometry.coordinates);
   const BIG = [3, 4, 6, 7]; // freeway, ramp, major and minor highway
-  const dayOf = (at, lang = settings.lang) => new Date(at).toLocaleDateString(lang === 'km' ? 'km-KH-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const KM_MONTHS = ['មករា', 'កុម្ភៈ', 'មីនា', 'មេសា', 'ឧសភា', 'មិថុនា', 'កក្កដា', 'សីហា', 'កញ្ញា', 'តុលា', 'វិច្ឆិកា', 'ធ្នូ'];
+  /** Not every browser knows Khmer dates, and then it writes an English one. So the Khmer date is made here. */
+  function dateText(at, lang = settings.lang, more = {}) {
+    const d = new Date(at);
+    if (lang !== 'km') return d.toLocaleString('en-GB', { day: 'numeric', month: 'short', ...more });
+    const two = (n) => String(n).padStart(2, '0');
+    return [d.getDate(), KM_MONTHS[d.getMonth()], more.year && d.getFullYear(), more.hour && `${two(d.getHours())}:${two(d.getMinutes())}`].filter(Boolean).join(' ');
+  }
+  const dayOf = (at, lang = settings.lang) => dateText(at, lang, { year: 'numeric' });
 
   /** Who touched this road last, as far as the editor says. */
   function lastEdit(road) {
@@ -3923,7 +4146,7 @@ function startRoadCheck() {
       road, address,
       header: [names.join(' · ') || ['noName'], address?.city?.name, typeName(road.roadType), ['levelNow', { n: RoadCheckCore.lockOf(road) + 1 }], last && ['lastEdit', { who: last.who, date: dayOf(last.at) }]].filter(Boolean),
       warn: [recent && ['warnRecent', { who: last.who, date: dayOf(last.at) }], BIG.includes(road.roadType) && ['warnBig']].filter(Boolean),
-      seen: ['id', 'geometry', 'fromNodeId', 'toNodeId', 'primaryStreetId', 'alternateStreetIds', 'roadType', 'fwdSpeedLimit', 'revSpeedLimit', 'isAtoB', 'isBtoA', 'isTwoWay', 'lockRank', 'hasClosures', 'hasRestrictions', 'hasHouseNumbers'].map((k) => road[k] ?? null).concat(road.flagAttributes?.unpaved === true),
+      seen: ['id', 'geometry', 'fromNodeId', 'toNodeId', 'primaryStreetId', 'alternateStreetIds', 'roadType', 'fwdSpeedLimit', 'revSpeedLimit', 'isAtoB', 'isBtoA', 'isTwoWay', 'lockRank', 'elevationLevel', 'hasClosures', 'hasRestrictions', 'hasHouseNumbers'].map((k) => road[k] ?? null).concat(road.flagAttributes?.unpaved === true),
       at: RoadCheckCore.pointAlong(road.geometry.coordinates, 0.5),
       marks: [{ type: 'Feature', id: 'road', geometry: road.geometry, properties: {} }],
     };
@@ -4097,7 +4320,7 @@ function startRoadCheck() {
           const now = await roadNow(hit.id);
           if (busy(now.road)) stop('cutBusy');
           const long = lengthOf(now.road);
-          return { ...now, ids: [hit.id], hit, title: ['cutAsk'], done: ['didCut'], rows: [[['rowLength'], metres(long), { both: [metres(hit.toEnd), metres(long - hit.toEnd)] }]], warn: [...now.warn, ['warnCut']], seen: [now.seen, hit.point], at: hit.point, marks: [cutLine(hit)] };
+          return { ...now, ids: [hit.id], hit, title: ['cutAsk'], done: ['didCut'], rows: [[['rowLength'], metres(long), { both: [metres(hit.toEnd), metres(long - hit.toEnd)] }]], warn: [...now.warn, ['warnCut'], now.road.elevationLevel > 0 && ['warnBridgeCut']].filter(Boolean), seen: [now.seen, hit.point], at: hit.point, marks: [cutLine(hit)] };
         },
         ({ road, hit }) => cut(road, hit.point),
       );
@@ -4168,7 +4391,7 @@ function startRoadCheck() {
         return {
           ...now, ids: [segmentId], pair, ends, title: ['splitTitle'], done: ['didSplit'],
           rows: [[['rowDirection'], ['twoWay'], ['oneWays']], [['splitGap'], '', metres(space)], [['splitEnds'], '', [joinEnds ? 'endsJoin' : 'endsFree']]],
-          warn: [...now.warn, ['warnSplit'], !joinEnds && ['warnEnds']].filter(Boolean),
+          warn: [...now.warn, ['warnSplit'], road.elevationLevel > 0 && ['warnBridgeSplit'], !joinEnds && ['warnEnds']].filter(Boolean),
           seen: [now.seen, ends.map((x) => (x.turns || []).map((y) => `${y.id}:${y.isAllowed}`))],
           marks: [pair.forward, pair.back].map((coordinates, i) => ({ type: 'Feature', id: `split-${i}`, geometry: { type: 'LineString', coordinates }, properties: {} })),
         };
@@ -4287,8 +4510,8 @@ function startRoadCheck() {
     const address = road && (await namesOf(road.id));
     // The boxes start from the names on the road, and keep what someone is typing
     const now = road && `${road.id}|${address?.main}|${(address?.alts || []).map((x) => x.name)}`;
-    let { form, near } = state;
-    if (!road) [form, near] = [null, []];
+    let { form, near, bridge } = state;
+    if (!road) [form, near, bridge] = [null, [], null];
     else if (form?.now !== now) {
       const { en, km } = RoadCheckCore.splitName(address?.main);
       const khmer = (address?.alts || []).find((x) => RoadCheckCore.scriptOf(x.name) === 'km');
@@ -4303,10 +4526,22 @@ function startRoadCheck() {
         }
       }
     }
+    if (road) {
+      const ends = [];
+      for (const nodeId of [road.fromNodeId, road.toNodeId]) {
+        const node = nodeId == null ? null : await quietly(() => dm.Nodes.getById({ nodeId }), null);
+        for (const id of (node?.connectedSegmentIds || []).slice(0, 6)) if (id !== road.id) ends.push((await namesOf(id))?.main || t('noName'));
+      }
+      const crossings = await quietly(() => crossingsNow(road), []);
+      // The same object stays while the road does, so letters typed in the meantime are kept
+      if (state.bridge?.id === road.id) bridge = state.bridge;
+      else bridge = { id: road.id, open: false, en: '', km: '' };
+      Object.assign(bridge, { crossings, ends: [...new Set(ends)] });
+    }
     // What was chosen or asked for one road must not land on another
     if (road && state.lastRoad !== null && state.lastRoad !== road.id) state.draft = {};
     if (road) state.lastRoad = road.id;
-    Object.assign(state, { selected: ids, road, address, form, near });
+    Object.assign(state, { selected: ids, road, address, form, near, bridge });
     if (ids.length && state.ask && !ids.some((id) => state.ask.ids.includes(id))) state.ask.close();
     if (road && !settings.path.select) tick('select');
     if (state.open && state.tab === 'road') render();

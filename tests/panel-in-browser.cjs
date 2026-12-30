@@ -59,7 +59,7 @@ async function inPage({ files, only }) {
   })[name], '');
   const results = [];
   for (const { title, run } of tests.filter((x) => x.title.includes(only))) {
-    while (ready.length < 3) ready.push(await fresh());
+    while (ready.length < 4) ready.push(await fresh());
     try {
       await run();
       results.push({ title, ok: true });
